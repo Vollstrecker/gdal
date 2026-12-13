@@ -95,7 +95,7 @@ ogr_dependent_driver(csw CSW "GDAL_USE_CURL")
 ogr_dependent_driver(dwg DWG "GDAL_USE_TEIGHA")
 ogr_dependent_driver(filegdb FileGDB "GDAL_USE_FILEGDB")
 
-if(${LibKML_VERSION} VERSION_GREATER_EQUAL 2)
+if(DEFINED ${LibKML_VERSION} AND ${LibKML_VERSION} VERSION_GREATER_EQUAL 2)
     ogr_dependent_driver(libkml2 LibKML "GDAL_USE_LIBKML")
 else()
     ogr_dependent_driver(libkml LibKML "GDAL_USE_LIBKML")
