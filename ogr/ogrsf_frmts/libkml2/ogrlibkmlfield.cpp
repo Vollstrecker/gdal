@@ -207,9 +207,9 @@ static char *OGRLIBKMLSanitizeUTF8String(const char *pszString)
     return CPLStrdup(pszString);
 }
 
-/************************************************************************/
-/*                    OGRLIBKMLSaniti
 /******************************************************************************
+                      OGRLIBKMLSaniti
+*******************************************************************************
  Function to output ogr fields in kml.
 
  Args:

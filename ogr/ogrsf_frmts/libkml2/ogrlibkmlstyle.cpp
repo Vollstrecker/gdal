@@ -961,7 +961,7 @@ void ParseStyles(DocumentPtr poKmlDocument, OGRStyleTable **poStyleTable)
         elementPtr poKmlStyleElement =
             poKmlDocument->get_StyleSelector_array_at(iKmlStyle);
         /***** Everything that is not a style you skip *****/
-        if (!poKmlStyleElement->Type() == kmldom::Type_Style)
+        if (poKmlStyleElement->Type() != kmldom::Type_Style)
             continue;
 
         StylePtr poKmlStyle = std::static_pointer_cast<kmldom::Style>(poKmlStyleElement);
@@ -986,7 +986,7 @@ void ParseStyles(DocumentPtr poKmlDocument, OGRStyleTable **poStyleTable)
             poKmlDocument->get_StyleSelector_array_at(iKmlStyle);
 
         /***** Everything that is not a stylemap you skip *****/
-        if (!poKmlStyleElement->Type() == kmldom::Type_StyleMap)
+        if (poKmlStyleElement->Type() != kmldom::Type_StyleMap)
             continue;
 
         StyleMapPtr poKmlStyleMap =

@@ -252,7 +252,7 @@ bool OGRLIBKMLDataSource::WriteKml()
 /*                      OGRLIBKMLCreateOGCKml22()                       */
 /************************************************************************/
 
-static KmlPtr OGRLIBKMLCreateOGCKml22(CSLConstList papszOptions = nullptr)
+static KmlPtr OGRLIBKMLCreateOGCKml22()
 {
     return kmldom::Kml::Make();
 }
@@ -300,7 +300,7 @@ bool OGRLIBKMLDataSource::WriteKmz()
         if (!m_poKmlDocKmlRoot)
         {
             m_poKmlDocKmlRoot =
-                OGRLIBKMLCreateOGCKml22(m_papszOptions);
+                OGRLIBKMLCreateOGCKml22();
 
             KmlPtr kml = std::static_pointer_cast<kmldom::Kml>(m_poKmlDocKmlRoot);
             if (m_poKmlDocKml)
@@ -438,7 +438,7 @@ bool OGRLIBKMLDataSource::WriteDir()
         if (!m_poKmlDocKmlRoot)
         {
             m_poKmlDocKmlRoot =
-                OGRLIBKMLCreateOGCKml22(m_papszOptions);
+                OGRLIBKMLCreateOGCKml22();
             KmlPtr kml = std::static_pointer_cast<kmldom::Kml>(m_poKmlDocKmlRoot);
             if (kml)
             {
@@ -1867,10 +1867,9 @@ void OGRLIBKMLDataSource::ParseDocumentOptions(KmlPtr poKml,
 
 ******************************************************************************/
 
-int OGRLIBKMLDataSource::CreateKml(const char * /* pszFilename */,
-                                   CSLConstList papszOptions)
+int OGRLIBKMLDataSource::CreateKml(const char * /* pszFilename */)
 {
-    m_poKmlDSKml = OGRLIBKMLCreateOGCKml22(papszOptions);
+    m_poKmlDSKml = OGRLIBKMLCreateOGCKml22();
     if (osUpdateTargetHref.empty())
     {
         DocumentPtr poKmlDocument = kmldom::Document::Make();
@@ -1997,7 +1996,7 @@ int OGRLIBKMLDataSource::Create(const char *pszFilename,
     if (strcmp(pszFilename, "/vsistdout/") == 0 ||
         STARTS_WITH(pszFilename, "/vsigzip/") ||
         EQUAL(CPLGetExtensionSafe(pszFilename).c_str(), "kml"))
-        return CreateKml(pszFilename, papszOptions);
+        return CreateKml(pszFilename);
 
     /***** kmz *****/
     if (EQUAL(CPLGetExtensionSafe(pszFilename).c_str(), "kmz"))

@@ -320,7 +320,7 @@ class OGRLIBKMLDataSource final : public GDALDataset
     int OpenDir(const char *pszFilename, bool bUpdate);
 
     /***** methods to create various datasource types *****/
-    int CreateKml(const char *pszFilename, CSLConstList papszOptions);
+    int CreateKml(const char *pszFilename);
     int CreateKmz(const char *pszFilename, CSLConstList papszOptions);
     int CreateDir(const char *pszFilename, CSLConstList papszOptions);
 

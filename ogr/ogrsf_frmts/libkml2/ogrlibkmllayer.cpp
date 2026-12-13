@@ -1119,6 +1119,7 @@ bool OGRLIBKMLLayer::TestCapability(const char *pszCap) const
     else if (EQUAL(pszCap, OLCSequentialWrite))
         result = bUpdate;
     else if (EQUAL(pszCap, OLCRandomWrite))
+    {
         if (m_poKmlLayer->Type() == kmldom::Type_Document)
             result = bUpdate &&
                      (m_poKmlUpdate ||
@@ -1137,6 +1138,7 @@ bool OGRLIBKMLLayer::TestCapability(const char *pszCap) const
                         std::static_pointer_cast<kmldom::Folder>(m_poKmlLayer)
                             ->get_Feature_array_at(0)
                             ->has_id())));
+    }
     else if (EQUAL(pszCap, OLCFastFeatureCount))
         result = FALSE;
     else if (EQUAL(pszCap, OLCFastSetNextByIndex))
@@ -1144,6 +1146,7 @@ bool OGRLIBKMLLayer::TestCapability(const char *pszCap) const
     else if (EQUAL(pszCap, OLCCreateField))
         result = bUpdate;
     else if (EQUAL(pszCap, OLCDeleteFeature))
+    {
         if (m_poKmlLayer->Type() == kmldom::Type_Document)
             result = bUpdate &&
                      (m_poKmlUpdate ||
@@ -1162,6 +1165,7 @@ bool OGRLIBKMLLayer::TestCapability(const char *pszCap) const
                         std::static_pointer_cast<kmldom::Folder>(m_poKmlLayer)
                             ->get_Feature_array_at(0)
                             ->has_id())));
+    }
     else if (EQUAL(pszCap, OLCStringsAsUTF8))
         result = TRUE;
     else if (EQUAL(pszCap, OLCZGeometries))
