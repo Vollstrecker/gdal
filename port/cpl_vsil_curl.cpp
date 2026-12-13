@@ -364,6 +364,18 @@ static bool StartsWithVSICurlPrefix(const char *pszFilename)
 }
 
 /************************************************************************/
+/*                        IsSupportedProtocol()                         */
+/************************************************************************/
+
+static bool IsSupportedProtocol(const char *pszFilename)
+{
+    return STARTS_WITH(pszFilename, "http://") ||
+           STARTS_WITH(pszFilename, "https://") ||
+           STARTS_WITH(pszFilename, "ftp://") ||
+           STARTS_WITH(pszFilename, "file://");
+}
+
+/************************************************************************/
 /*                     VSICurlGetURLFromFilename()                      */
 /************************************************************************/
 
@@ -392,10 +404,7 @@ static std::string VSICurlGetURLFromFilename(
     }
 
     pszFilename += strlen("/vsicurl/");
-    if (!STARTS_WITH(pszFilename, "http://") &&
-        !STARTS_WITH(pszFilename, "https://") &&
-        !STARTS_WITH(pszFilename, "ftp://") &&
-        !STARTS_WITH(pszFilename, "file://"))
+    if (!IsSupportedProtocol(pszFilename))
     {
         if (*pszFilename == '?')
             pszFilename++;
@@ -610,6 +619,12 @@ static std::string VSICurlGetURLFromFilename(
             CPLError(CE_Failure, CPLE_IllegalArg, "Missing url parameter");
             return pszFilename;
         }
+        else if (!IsSupportedProtocol(osURL.c_str()))
+        {
+            CPLError(CE_Failure, CPLE_IllegalArg,
+                     "url %s does not use a supported protocol", osURL.c_str());
+            return "";
+        }
 
         return osURL;
     }
@@ -740,7 +755,7 @@ int VSICurlHandle::Seek(vsi_l_offset nOffset, int nWhence)
     }
     else
     {
-        curOffset = GetFileSize(false) + nOffset;
+        curOffset = GetFileSize(true) + nOffset;
     }
     bEOF = false;
     return 0;
@@ -1016,6 +1031,7 @@ void VSICurlFilesystemHandlerBase::StartRunThread()
         return;
 
     m_stop = false;
+    m_multi = VSICURLMultiInit();
     m_runThread =
         std::make_unique<std::thread>(&VSICurlFilesystemHandlerBase::Run, this);
 }
@@ -1032,6 +1048,9 @@ void VSICurlFilesystemHandlerBase::StopRunThread()
     // Wait for run thread to stop.
     m_runThread->join();
     m_runThread.reset();
+
+    VSICURLMultiCleanup(m_multi);
+    m_multi = nullptr;
 }
 
 // Increment the handle count. If this is the first handle, start the run loop.
@@ -1094,6 +1113,9 @@ bool VSICurlFilesystemHandlerBase::RemoveDoneHandle(CURL *easyHandle)
 // Perform work on handle and wait for completion.
 void VSICurlFilesystemHandlerBase::Perform(CURL *easyHandle)
 {
+    if (!CPLHTTPEnabledEmitError())
+        return;
+
     std::unique_lock l(m_runMutex);
 
     m_handles.push_back(Handle(easyHandle));
@@ -1245,7 +1267,6 @@ bool VSICurlFilesystemHandlerBase::HandleFailure()
 // Loop to handle Curl requests.
 void VSICurlFilesystemHandlerBase::Run()
 {
-    m_multi = VSICURLMultiInit();
     while (true)
     {
         if (m_stop)
@@ -1274,9 +1295,6 @@ void VSICurlFilesystemHandlerBase::Run()
         if (notify)
             m_runCv.notify_all();
     }
-
-    VSICURLMultiCleanup(m_multi);
-    m_multi = nullptr;
 }
 
 }  // namespace cpl
@@ -2159,7 +2177,7 @@ retry:
             oFileProp.fileSize = 0;
             oFileProp.bIsDirectory = true;
         }
-        else if (osURL.back() == '/')
+        else if (!osURL.empty() && osURL.back() == '/')
         {
             oFileProp.bIsDirectory = true;
         }
@@ -2649,6 +2667,19 @@ retry:
             CPLFree(sWriteFuncHeaderData.pBuffer);
             curl_easy_cleanup(hCurlHandle);
             goto retry;
+        }
+
+        if (response_code)
+        {
+            VSIErrorNum errNum =
+                (response_code == 403) ? VSIE_AccessDenied : VSIE_HttpError;
+            if (sWriteFuncData.pBuffer)
+                VSIError(errNum, "HTTP response code: %d: %s",
+                         static_cast<int>(response_code),
+                         sWriteFuncData.pBuffer);
+            else
+                VSIError(errNum, "HTTP response code: %d",
+                         static_cast<int>(response_code));
         }
 
         if (response_code >= 400 && szCurlErrBuf[0] != '\0')
@@ -4913,6 +4944,8 @@ VSICurlFilesystemHandlerBase::Open(const char *pszFilename,
                                         &bListDir, &bEmptyDir, nullptr, nullptr,
                                         nullptr)
             : GetURLFromFilename(pszFilename);
+    if (osURL.empty())
+        return nullptr;
 
     const char *pszOptionVal = CSLFetchNameValueDef(
         papszOptions, "DISABLE_READDIR_ON_OPEN",
@@ -6396,6 +6429,12 @@ long CurlRequestHelper::perform(CURL *hCurlHandle, struct curl_slist *headers,
                                 VSICurlFilesystemHandlerBase *poFS,
                                 IVSIS3LikeHandleHelper *poS3HandleHelper)
 {
+    if (!CPLHTTPEnabledEmitError())
+    {
+        curl_slist_free_all(headers);
+        return 0;
+    }
+
     RunThreadUser threadUser(*poFS);
 
     unchecked_curl_easy_setopt(hCurlHandle, CURLOPT_HTTPHEADER, headers);

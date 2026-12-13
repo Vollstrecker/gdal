@@ -27,8 +27,22 @@
  *
  * "Null" Compression Algorithm Support.
  */
+/**
+ * @file tif_dumpmode.c
+ * @brief Implement the uncompressed (COMPRESSION_NONE) codec.
+ */
+
 #include "tiffiop.h"
 
+/**
+ * @brief Accept uncompressed tag fixup without changes.
+ * @ingroup libtiff_private_basic_codecs
+ *
+ * Ignores tif; no allocation, I/O, diagnostics, ownership or state effects.
+ *
+ * @param[in] tif Handle (ignored).
+ * @return One unconditionally.
+ */
 static int DumpFixupTags(TIFF *tif)
 {
     (void)tif;
@@ -37,6 +51,24 @@ static int DumpFixupTags(TIFF *tif)
 
 /*
  * Encode a hunk of pixels.
+ */
+/**
+ * @brief Copy uncompressed bytes into the raw output buffer.
+ * @ingroup libtiff_private_basic_codecs
+ *
+ * Requires positive usable raw capacity and coherent cursor/counts. Copies
+ * input unless it already equals rawcp, advances cursors and flushes when
+ * full. Flush can write/seek and diagnose; partial file/cache changes
+ * survive failure. Nonidentical overlapping regions are not supported. No
+ * input ownership transfer.
+ *
+ * @param[in,out] tif Non-NULL live handle with an allocated raw buffer; the
+ * raw cursor and count advance and TIFFFlushData1() can be called; serialise
+ * access.
+ * @param[in] pp Borrowed readable input of cc bytes.
+ * @param[in] cc Nonnegative number of input bytes to buffer.
+ * @param[in] s Sample plane (ignored).
+ * @return One after all requested bytes buffered, zero on flush failure.
  */
 static int DumpModeEncode(TIFF *tif, uint8_t *pp, tmsize_t cc, uint16_t s)
 {
@@ -47,7 +79,9 @@ static int DumpModeEncode(TIFF *tif, uint8_t *pp, tmsize_t cc, uint16_t s)
 
         n = cc;
         if (tif->tif_rawcc + n > tif->tif_rawdatasize)
+        {
             n = tif->tif_rawdatasize - tif->tif_rawcc;
+        }
 
         assert(n > 0);
 
@@ -56,13 +90,17 @@ static int DumpModeEncode(TIFF *tif, uint8_t *pp, tmsize_t cc, uint16_t s)
          * data buffer to avoid extra copy.
          */
         if (tif->tif_rawcp != pp)
+        {
             _TIFFmemcpy(tif->tif_rawcp, pp, n);
+        }
         tif->tif_rawcp += n;
         tif->tif_rawcc += n;
         pp += n;
         cc -= n;
         if (tif->tif_rawcc >= tif->tif_rawdatasize && !TIFFFlushData1(tif))
+        {
             return (0);
+        }
     }
     return (1);
 }
@@ -70,12 +108,33 @@ static int DumpModeEncode(TIFF *tif, uint8_t *pp, tmsize_t cc, uint16_t s)
 /*
  * Decode a hunk of pixels.
  */
+/**
+ * @brief Copy uncompressed raw input into decoded output.
+ * @ingroup libtiff_private_basic_codecs
+ *
+ * Checks available rawcc before copying, skips exact-pointer self-copy,
+ * then advances rawcp and reduces rawcc. Requires nonnegative cc and
+ * sufficient destination; nonidentical overlap is unsupported. Diagnoses
+ * insufficient data without copying, zeroing the cc destination bytes
+ * instead. No allocation, file I/O or ownership
+ * transfer.
+ *
+ * @param[in,out] tif Non-NULL live handle whose raw cursor and count are
+ * consumed; serialise access.
+ * @param[out] buf Borrowed writable decoded output covering the requested
+ * byte extent.
+ * @param[in] cc Nonnegative number of bytes to copy out of the raw buffer.
+ * @param[in] s Sample plane (ignored).
+ * @return One after complete copy, zero for insufficient raw bytes.
+ */
 static int DumpModeDecode(TIFF *tif, uint8_t *buf, tmsize_t cc, uint16_t s)
 {
     static const char module[] = "DumpModeDecode";
     (void)s;
     if (tif->tif_rawcc < cc)
     {
+        /* Clear the part of the buffer that is not written. */
+        memset(buf, 0, (size_t)cc);
         TIFFErrorExtR(tif, module,
                       "Not enough data for scanline %" PRIu32
                       ", expected a request for at most %" TIFF_SSIZE_FORMAT
@@ -88,7 +147,9 @@ static int DumpModeDecode(TIFF *tif, uint8_t *buf, tmsize_t cc, uint16_t s)
      * data buffer to avoid extra copy.
      */
     if (tif->tif_rawcp != buf)
+    {
         _TIFFmemcpy(buf, tif->tif_rawcp, cc);
+    }
     tif->tif_rawcp += cc;
     tif->tif_rawcc -= cc;
     return (1);
@@ -97,11 +158,29 @@ static int DumpModeDecode(TIFF *tif, uint8_t *buf, tmsize_t cc, uint16_t s)
 /*
  * Seek forwards nrows in the current strip.
  */
+/**
+ * @brief Advance uncompressed raw input by complete scanlines.
+ * @ingroup libtiff_private_basic_codecs
+ *
+ * Uses cached nonnegative scanline byte size, checks multiplication and
+ * available rawcc, then advances rawcp and reduces rawcc. Diagnoses
+ * rejection; no client seek, allocation or ownership transfer.
+ *
+ * @param[in,out] tif Non-NULL live handle whose cached scanline size is read
+ * and raw cursor and count are advanced; serialise access.
+ * @param[in] nrows Nonnegative number of complete cached scanlines to skip.
+ * @return One after cursor adjustment, zero on overflow or insufficient
+ * data.
+ */
 static int DumpModeSeek(TIFF *tif, uint32_t nrows)
 {
     tmsize_t seek_size;
+    /* The cast is redundant only where tmsize_t is 64-bit: with a 32-bit
+     * tmsize_t the quotient is unsigned. */
+    /* NOLINTBEGIN(readability-redundant-casting) */
     if (nrows > 0 &&
         tif->tif_dir.td_scanlinesize > (tmsize_t)(TIFF_TMSIZE_T_MAX / nrows))
+    /* NOLINTEND(readability-redundant-casting) */
     {
         TIFFErrorExtR(tif, "DumpModeSeek",
                       "Integer overflow computing seek size");

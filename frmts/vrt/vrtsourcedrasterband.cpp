@@ -2117,7 +2117,13 @@ CPLErr VRTSourcedRasterBand::ComputeStatistics(int bApproxOK, double *pdfMin,
         }
         else if (!m_bNoDataValueSet)
         {
-            sContext.nGlobalValidPixels = nTotalPixels;
+            // Pixels not covered by any source read as 0
+            const uint64_t nUncoveredPixels =
+                nTotalPixels - sContext.nTotalPixelsOfSources;
+            if (nUncoveredPixels > 0)
+            {
+                UpdateStatsWithConstantValue(sContext, 0.0, nUncoveredPixels);
+            }
         }
 
 #ifdef naive_update_not_used
@@ -2241,7 +2247,13 @@ CPLErr VRTSourcedRasterBand::GetHistogram(double dfMin, double dfMax,
         }
     }
 
-    if (m_papoSources.size() != 1)
+    if (m_papoSources.size() != 1 ||
+        !IsMosaicOfNonOverlappingSimpleSourcesOfFullRasterNoResAndTypeChange(
+            /*bAllowMaxValAdjustment = */ false) ||
+        GetMaskFlags() != GMF_ALL_VALID ||
+        cpl::down_cast<VRTSimpleSource *>(m_papoSources[0].get())
+                ->GetRasterBand()
+                ->GetMaskFlags() != GMF_ALL_VALID)
         return VRTRasterBand::GetHistogram(dfMin, dfMax, nBuckets, panHistogram,
                                            bIncludeOutOfRange, bApproxOK,
                                            pfnProgress, pProgressData);

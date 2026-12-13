@@ -75,7 +75,7 @@ static CPLString GetTmpFilename(const char *pszFilename, const char *pszExt)
         osTmpFilename = pszFilename;
     osTmpFilename += '.';
     osTmpFilename += pszExt;
-    VSIUnlink(osTmpFilename);
+    CPL_IGNORE_RET_VAL(VSIUnlink(osTmpFilename));
     return osTmpFilename;
 }
 
@@ -735,15 +735,15 @@ GDALCOGCreator::~GDALCOGCreator()
         {
             CPLString osProjectedDSName(m_poReprojectedDS->GetDescription());
             m_poReprojectedDS.reset();
-            VSIUnlink(osProjectedDSName);
+            VSIUnlinkOrEmit(osProjectedDSName, CE_Failure);
         }
         if (!m_osTmpOverviewFilename.empty())
         {
-            VSIUnlink(m_osTmpOverviewFilename);
+            VSIUnlinkOrEmit(m_osTmpOverviewFilename, CE_Failure);
         }
         if (!m_osTmpMskOverviewFilename.empty())
         {
-            VSIUnlink(m_osTmpMskOverviewFilename);
+            VSIUnlinkOrEmit(m_osTmpMskOverviewFilename, CE_Failure);
         }
     }
 }
@@ -1437,6 +1437,16 @@ class COGProxyRasterBand final : public GDALProxyRasterBand
     {
         eDataType = poUnderlyingRasterBand->GetRasterDataType();
         poUnderlyingRasterBand->GetBlockSize(&nBlockXSize, &nBlockYSize);
+    }
+
+    const char *GetDescription() const override
+    {
+        return m_poUnderlyingBand->GetDescription();
+    }
+
+    void SetDescription(const char *pszDescription) override
+    {
+        m_poUnderlyingBand->SetDescription(pszDescription);
     }
 
   protected:

@@ -506,6 +506,7 @@ def test_zarr_invalid_json_wrong_values(tmp_vsimem, dict_update):
         ("lzma_with_filters.zarr", "lzma"),
         ("zlib.zarr", "zlib"),
         ("zstd.zarr", "zstd"),
+        ("v3/numcodecs.zstd.zarr", "zstd"),
     ],
 )
 def test_zarr_read_compression_methods(datasetname, compressor):
@@ -524,7 +525,11 @@ def test_zarr_read_compression_methods(datasetname, compressor):
         ar = rg.OpenMDArray(rg.GetMDArrayNames()[0])
         assert ar
         assert ar.Read() == array.array("b", [1, 2])
-        assert json.loads(ar.GetStructuralInfo()["COMPRESSOR"])["id"] == compressor
+        j = json.loads(ar.GetStructuralInfo()["COMPRESSOR"])
+        if "id" in j:
+            assert j["id"] == compressor  # Zarr v2
+        else:
+            assert compressor in j["name"]  # Zarr v3
 
 
 # Check reading different compression methods
@@ -766,6 +771,42 @@ def test_zarr_read_fixedscaleoffset(filename):
                 1001.0,
             ],
         )
+
+
+@pytest.mark.parametrize(
+    "dtype", ["u1", "i1", "u2", "i2", "u4", "i4", "u8", "i8", "f2", "f4", "f8"]
+)
+def test_zarr_read_imagecodecs_delta(dtype):
+
+    if False:
+        import zarr
+        from imagecodecs.zarr import Delta, register_codecs
+
+        register_codecs()
+
+        z = zarr.create_array(
+            store=f"data/zarr/v3/imagecodecs_delta_{dtype}.zarr",
+            shape=[2, 3],
+            chunks=[2, 3],
+            dtype=dtype,
+            zarr_format=3,
+            filters=[Delta()],
+            serializer=zarr.codecs.BytesCodec(),
+            compressors=None,
+            overwrite=True,
+        )
+
+        z[:] = [[1, 2, 1], [13, 12, 11]]
+
+    filename = f"data/zarr/v3/imagecodecs_delta_{dtype}.zarr"
+    ds = gdal.Open(filename, gdal.OF_MULTIDIM_RASTER)
+    rg = ds.GetRootGroup()
+    assert rg
+    ar = rg.OpenMDArray(rg.GetMDArrayNames()[0])
+    assert ar
+    assert ar.Read(
+        buffer_datatype=gdal.ExtendedDataType.Create(gdal.GDT_UInt8)
+    ) == array.array("b", [1, 2, 1, 13, 12, 11])
 
 
 @pytest.mark.parametrize("name", ["u1", "u2", "u4", "u8"])
@@ -6836,6 +6877,70 @@ def test_zarr_read_sharded_3d():
 
 
 ###############################################################################
+# Test a sharded dataset, with index at start
+
+
+@gdaltest.enable_exceptions()
+def test_zarr_v3_sharding_index_location_start(tmp_vsimem):
+
+    dirname = tmp_vsimem / "test.zarr"
+    gdal.Mkdir(dirname, 0o755)
+    gdal.Mkdir(dirname / "c", 0o755)
+
+    metadata = {
+        "zarr_format": 3,
+        "node_type": "array",
+        "shape": [1],
+        "data_type": "uint8",
+        "chunk_grid": {
+            "name": "regular",
+            "configuration": {"chunk_shape": [1]},
+        },
+        "chunk_key_encoding": {
+            "name": "default",
+            "configuration": {"separator": "/"},
+        },
+        "fill_value": 0,
+        "codecs": [
+            {
+                "name": "sharding_indexed",
+                "configuration": {
+                    "chunk_shape": [1],
+                    "codecs": [
+                        {
+                            "name": "bytes",
+                            "configuration": {"endian": "little"},
+                        }
+                    ],
+                    "index_codecs": [
+                        {
+                            "name": "bytes",
+                            "configuration": {"endian": "little"},
+                        }
+                    ],
+                    "index_location": "start",
+                },
+            }
+        ],
+        "attributes": {},
+    }
+
+    gdal.FileFromMemBuffer(dirname / "zarr.json", json.dumps(metadata))
+
+    # chunk 0: offset=16, size=1
+    shard = struct.pack("<QQ", 16, 1) + bytes([1])
+
+    gdal.FileFromMemBuffer(dirname / "c/0", shard)
+
+    ds = gdal.Open(dirname, gdal.OF_MULTIDIM_RASTER)
+
+    rg = ds.GetRootGroup()
+    ar = rg.OpenMDArray(rg.GetMDArrayNames()[0])
+
+    assert ar.Read() == array.array("B", [1])
+
+
+###############################################################################
 # Test a sharded dataset, where sharding happens after a transpose codec.
 
 
@@ -7817,17 +7922,17 @@ def test_zarr_write_spatial_geotransform(tmp_vsimem):
                         "spatial:dimensions": ["Y", "X"],
                         "zarr_conventions": [
                             {
-                                "schema_url": "https://raw.githubusercontent.com/zarr-experimental/geo-proj/refs/tags/v1/schema.json",
-                                "spec_url": "https://github.com/zarr-experimental/geo-proj/blob/v1/README.md",
+                                "schema_url": "https://raw.githubusercontent.com/zarr-conventions/proj/refs/tags/v0.1/schema.json",
+                                "spec_url": "https://github.com/zarr-conventions/proj/blob/v0.1/README.md",
                                 "uuid": "f17cb550-5864-4468-aeb7-f3180cfb622f",
-                                "name": "proj:",
+                                "name": "proj",
                                 "description": "Coordinate reference system information for geospatial data",
                             },
                             {
-                                "schema_url": "https://raw.githubusercontent.com/zarr-conventions/spatial/refs/tags/v1/schema.json",
-                                "spec_url": "https://github.com/zarr-conventions/spatial/blob/v1/README.md",
+                                "schema_url": "https://raw.githubusercontent.com/zarr-conventions/spatial/refs/tags/v0.1/schema.json",
+                                "spec_url": "https://github.com/zarr-conventions/spatial/blob/v0.1/README.md",
                                 "uuid": "689b58e2-cf7b-45e0-9fff-9cfc0883d6b4",
-                                "name": "spatial:",
+                                "name": "spatial",
                                 "description": "Spatial coordinate information",
                             },
                         ],
@@ -7927,17 +8032,17 @@ def test_zarr_write_spatial_geotransform_no_epsg_code_rotated_gt_and_pixel_cente
                         "spatial:registration": "node",
                         "zarr_conventions": [
                             {
-                                "schema_url": "https://raw.githubusercontent.com/zarr-experimental/geo-proj/refs/tags/v1/schema.json",
-                                "spec_url": "https://github.com/zarr-experimental/geo-proj/blob/v1/README.md",
+                                "schema_url": "https://raw.githubusercontent.com/zarr-conventions/proj/refs/tags/v0.1/schema.json",
+                                "spec_url": "https://github.com/zarr-conventions/proj/blob/v0.1/README.md",
                                 "uuid": "f17cb550-5864-4468-aeb7-f3180cfb622f",
-                                "name": "proj:",
+                                "name": "proj",
                                 "description": "Coordinate reference system information for geospatial data",
                             },
                             {
-                                "schema_url": "https://raw.githubusercontent.com/zarr-conventions/spatial/refs/tags/v1/schema.json",
-                                "spec_url": "https://github.com/zarr-conventions/spatial/blob/v1/README.md",
+                                "schema_url": "https://raw.githubusercontent.com/zarr-conventions/spatial/refs/tags/v0.1/schema.json",
+                                "spec_url": "https://github.com/zarr-conventions/spatial/blob/v0.1/README.md",
                                 "uuid": "689b58e2-cf7b-45e0-9fff-9cfc0883d6b4",
-                                "name": "spatial:",
+                                "name": "spatial",
                                 "description": "Spatial coordinate information",
                             },
                         ],
@@ -9673,3 +9778,90 @@ def test_zarr_build_overviews_multiband(tmp_path, after_reopen, get_ovr_after_bu
     assert ds.GetRasterBand(1).GetOverview(0).XSize == 2
     assert ds.GetRasterBand(1).GetOverview(0).XSize == 2
     assert ds.GetRasterBand(2).GetOverviewCount() == 1
+
+
+###############################################################################
+
+
+@pytest.mark.parametrize(
+    "name,dtype",
+    [
+        ("numcodecs_shuffle_zlib_uint8", "uint8"),
+        ("numcodecs_shuffle_zlib_int16", "int16"),
+        ("numcodecs_shuffle_zlib_float32", "float32"),
+        ("numcodecs_shuffle_zlib_float64", "float64"),
+        ("numcodecs_zlib", "int16"),
+    ],
+)
+@gdaltest.enable_exceptions()
+def test_zarr_driver_v3_decode_numcodecs_shuffle_zlib(name, dtype):
+
+    np = pytest.importorskip("numpy")
+    gdaltest.importorskip_gdal_array()
+
+    ar = (np.arange(1, 9).reshape(2, 4) * 25).astype(dtype)
+
+    dirname = f"data/zarr/v3/{name}.zarr"
+    if not os.path.exists(dirname):
+        import zarr
+
+        codecs = [zarr.codecs.BytesCodec()]
+        if "shuffle" in name:
+            codecs.append(zarr.codecs.numcodecs.Shuffle(elementsize=ar.itemsize))
+        codecs.append(zarr.codecs.numcodecs.Zlib(level=1))
+        zarr.array(ar, chunk_shape=ar.shape, codecs=codecs, store=dirname)
+
+    ds = gdal.Open(dirname)
+    np.testing.assert_equal(ds.ReadAsArray(), ar)
+
+
+###############################################################################
+
+
+@gdaltest.enable_exceptions()
+def test_zarr_driver_v3_numcodecs_shuffle_invalid_elementsize():
+
+    dirname = "data/zarr/v3/numcodecs_shuffle_invalid_elementsize.zarr"
+    if not os.path.exists(dirname):
+        np = pytest.importorskip("numpy")
+        import zarr
+
+        zarr.array(
+            np.arange(6, dtype="uint8").reshape(2, 3),
+            chunk_shape=(2, 3),
+            codecs=[
+                zarr.codecs.BytesCodec(),
+                zarr.codecs.numcodecs.Shuffle(elementsize=3),
+                zarr.codecs.numcodecs.Zlib(level=1),
+            ],
+            store=dirname,
+        )
+
+    with pytest.raises(Exception, match="elementsize"):
+        gdal.Open(dirname)
+
+
+###############################################################################
+# Test https://github.com/OSGeo/gdal/issues/15380
+
+
+@gdaltest.enable_exceptions()
+def test_zarr_driver_v3_ovr_advise_read(tmp_path):
+
+    with gdal.GetDriverByName("GTiff").Create(
+        tmp_path / "in.tif", 4096, 4096, 1, gdal.GDT_Float32
+    ) as src_ds:
+        src_ds.GetRasterBand(1).Fill(1)
+        gdal.GetDriverByName("Zarr").CreateCopy(
+            tmp_path / "test.zarr",
+            src_ds,
+            options=["FORMAT=ZARR_V3", "BLOCKSIZE=256,256"],
+        )
+
+    with gdal.Open(tmp_path / "test.zarr", gdal.GA_Update) as ds:
+        ds.BuildOverviews("NEAR", [4])
+
+    with gdaltest.SetCacheMax(64 * 1024 * 1024), gdaltest.error_raised(gdal.CE_None):
+        gdal.Translate(
+            tmp_path / "out.tif", tmp_path / "test.zarr", width=1024, height=1024
+        )

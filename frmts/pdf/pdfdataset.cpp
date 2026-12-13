@@ -548,28 +548,26 @@ void PDFRasterBand::SetSize(int nXSize, int nYSize)
     {
         nBlockXSize = 256;
         nBlockYSize = 256;
-        poDS->SetMetadataItem(GDALMD_INTERLEAVE, "PIXEL",
-                              GDAL_MDD_IMAGE_STRUCTURE);
+        poDS->GDALDataset::SetMetadataItem("ARBITRARY_TILE_SIZE", "YES",
+                                           GDAL_MDD_IMAGE_STRUCTURE);
     }
     else if (poPDFDS->m_nBlockXSize)
     {
         nBlockXSize = poPDFDS->m_nBlockXSize;
         nBlockYSize = poPDFDS->m_nBlockYSize;
-        poDS->SetMetadataItem(GDALMD_INTERLEAVE, "PIXEL",
-                              GDAL_MDD_IMAGE_STRUCTURE);
-    }
-    else if (nRasterXSize < 64 * 1024 * 1024 / nRasterYSize)
-    {
-        nBlockXSize = nRasterXSize;
-        nBlockYSize = 1;
     }
     else
     {
         nBlockXSize = std::min(1024, nRasterXSize);
         nBlockYSize = std::min(1024, nRasterYSize);
-        poDS->SetMetadataItem(GDALMD_INTERLEAVE, "PIXEL",
-                              GDAL_MDD_IMAGE_STRUCTURE);
+        if (nBlockXSize != nRasterXSize || nBlockYSize != nRasterYSize)
+        {
+            poDS->GDALDataset::SetMetadataItem("ARBITRARY_TILE_SIZE", "YES",
+                                               GDAL_MDD_IMAGE_STRUCTURE);
+        }
     }
+    poDS->GDALDataset::SetMetadataItem(GDALMD_INTERLEAVE, "PIXEL",
+                                       GDAL_MDD_IMAGE_STRUCTURE);
 }
 
 /************************************************************************/
@@ -1002,7 +1000,7 @@ CPLErr PDFRasterBand::IReadBlock(int nBlockXOff, int nBlockYOff, void *pImage)
                    static_cast<size_t>(nBand - 1) * nBlockXSize * nBlockYSize,
                static_cast<size_t>(nBlockXSize) * nBlockYSize);
 
-        if (poGDS->m_bCacheBlocksForOtherBands && nBand == 1)
+        if (poGDS->m_nCacheBlocksForOtherBands && nBand == 1)
         {
             for (int iBand = 2; iBand <= poGDS->nBands; ++iBand)
             {
@@ -2220,7 +2218,7 @@ CPLErr PDFDataset::ReadPixels(int nReqXOff, int nReqYOff, int nReqXSize,
             m_bPdfToPpmFailed = true;
             eErr = CE_Failure;
         }
-        VSIUnlink(osTmpFilename);
+        VSIUnlinkOrEmit(osTmpFilename, CE_Warning);
     }
 #endif  // HAVE_PODOFO
 #ifdef HAVE_PDFIUM
@@ -2773,15 +2771,20 @@ CPLErr PDFDataset::IRasterIO(GDALRWFlag eRWFlag, int nXOff, int nYOff,
         return ReadPixels(nXOff, nYOff, nXSize, nYSize, nPixelSpace, nLineSpace,
                           nBandSpace, static_cast<GByte *>(pData));
 
-    if (nBufXSize != nXSize || nBufYSize != nYSize || eBufType != GDT_UInt8)
+    if (nBufXSize != nXSize || nBufYSize != nYSize || eBufType != GDT_UInt8 ||
+        nBandCount > 1)
     {
-        m_bCacheBlocksForOtherBands = true;
+        ++m_nCacheBlocksForOtherBands;
     }
     CPLErr eErr = GDALPamDataset::IRasterIO(
         eRWFlag, nXOff, nYOff, nXSize, nYSize, pData, nBufXSize, nBufYSize,
         eBufType, nBandCount, panBandMap, nPixelSpace, nLineSpace, nBandSpace,
         psExtraArg);
-    m_bCacheBlocksForOtherBands = false;
+    if (nBufXSize != nXSize || nBufYSize != nYSize || eBufType != GDT_UInt8 ||
+        nBandCount > 1)
+    {
+        --m_nCacheBlocksForOtherBands;
+    }
     return eErr;
 }
 
@@ -2811,12 +2814,15 @@ CPLErr PDFRasterBand::IRasterIO(GDALRWFlag eRWFlag, int nXOff, int nYOff,
 
     if (nBufXSize != nXSize || nBufYSize != nYSize || eBufType != GDT_UInt8)
     {
-        poGDS->m_bCacheBlocksForOtherBands = true;
+        ++poGDS->m_nCacheBlocksForOtherBands;
     }
     CPLErr eErr = GDALPamRasterBand::IRasterIO(
         eRWFlag, nXOff, nYOff, nXSize, nYSize, pData, nBufXSize, nBufYSize,
         eBufType, nPixelSpace, nLineSpace, psExtraArg);
-    poGDS->m_bCacheBlocksForOtherBands = false;
+    if (nBufXSize != nXSize || nBufYSize != nYSize || eBufType != GDT_UInt8)
+    {
+        --poGDS->m_nCacheBlocksForOtherBands;
+    }
     return eErr;
 }
 

@@ -526,7 +526,7 @@ bool GDALNearblackFloodFillAlg::Process()
         return false;
     if (strcmp(pszTmpDriver, "MEM") != 0)
     {
-        VSIUnlink(osVisitedDataset.c_str());
+        CPL_IGNORE_RET_VAL(VSIUnlink(osVisitedDataset.c_str()));
     }
     m_poVisitedDS->MarkSuppressOnClose();
 
@@ -591,7 +591,10 @@ bool GDALNearblackFloodFill(const GDALNearblackOptions *psOptions,
     alg.m_nDstBands = nDstBands;
     alg.m_bSetMask = bSetMask;
     alg.m_oColors = oColors;
-    alg.m_nReplacevalue = psOptions->bNearWhite ? 255 : 0;
+    alg.m_nReplacevalue = !oColors.empty() && oColors.size() == 1 &&
+                                  !oColors[0].empty() && oColors[0][0] == 255
+                              ? 255
+                              : 0;
 
     if (psOptions->nMaxNonBlack > 0)
     {

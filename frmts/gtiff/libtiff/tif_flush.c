@@ -25,15 +25,24 @@
 /*
  * TIFF Library.
  */
+/**
+ * @file tif_flush.c
+ * @brief Flush buffered data and patch deferred strile metadata.
+ */
+
 #include "tiffiop.h"
 
 int TIFFFlush(TIFF *tif)
 {
     if (tif->tif_mode == O_RDONLY)
+    {
         return 1;
+    }
 
     if (!TIFFFlushData(tif))
+    {
         return (0);
+    }
 
     /* In update (r+) mode we try to detect the case where
        only the strip/tile map has been altered, and we try to
@@ -44,12 +53,16 @@ int TIFFFlush(TIFF *tif)
         !(tif->tif_flags & TIFF_DIRTYDIRECT) && tif->tif_mode == O_RDWR)
     {
         if (TIFFForceStrileArrayWriting(tif))
+        {
             return 1;
+        }
     }
 
     if ((tif->tif_flags & (TIFF_DIRTYDIRECT | TIFF_DIRTYSTRIP)) &&
         !TIFFRewriteDirectory(tif))
+    {
         return (0);
+    }
 
     return (1);
 }
@@ -80,7 +93,8 @@ int TIFFForceStrileArrayWriting(TIFF *tif)
 
     if (tif->tif_mode == O_RDONLY)
     {
-        TIFFErrorExtR(tif, tif->tif_name, "File opened in read-only mode");
+        TIFFErrorExtR(tif, module, "%s: File opened in read-only mode",
+                      tif->tif_name);
         return 0;
     }
     if (tif->tif_diroff == 0)
@@ -114,7 +128,9 @@ int TIFFForceStrileArrayWriting(TIFF *tif)
         }
 
         if (tif->tif_dir.td_stripoffset_p == NULL && !TIFFSetupStrips(tif))
+        {
             return 0;
+        }
     }
 
     if (_TIFFRewriteField(tif,
@@ -146,12 +162,16 @@ int TIFFForceStrileArrayWriting(TIFF *tif)
 int TIFFFlushData(TIFF *tif)
 {
     if ((tif->tif_flags & TIFF_BEENWRITING) == 0)
+    {
         return (1);
+    }
     if (tif->tif_flags & TIFF_POSTENCODE)
     {
         tif->tif_flags &= ~TIFF_POSTENCODE;
         if (!(*tif->tif_postencode)(tif))
+        {
             return (0);
+        }
     }
     return (TIFFFlushData1(tif));
 }

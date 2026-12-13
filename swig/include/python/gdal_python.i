@@ -3407,8 +3407,11 @@ def _WarnIfUserHasNotSpecifiedIfUsingOgrExceptions():
     _WarnIfUserHasNotSpecifiedIfUsingExceptions()
 
     if len(args) >= 2 and isinstance(args[1], Band):
-        ds = args[1].GetDataset()
+        band = args[1]
+        ds = band.GetDataset()
         if ds:
+            if ds.RasterCount > 1 and band.GetBand() >= 1:
+                ds = Translate("", ds, format="VRT", bandList=[band.GetBand()])
             args = [arg for arg in args]
             args[1] = ds
             args = tuple(args)
@@ -3629,7 +3632,6 @@ def VectorInfoOptions(options=None,
     """
 
     options = [] if options is None else options
-    deserialize=True
 
     if isinstance(options, str):
         new_options = ParseCommandLine(options)
@@ -5265,6 +5267,8 @@ def ContourOptions(
 
         if format is not None:
             new_options += ['-of', format]
+        if band is not None:
+            new_options += ['-b', str(band)]
         if elevationName is not None:
             new_options += ['-a', elevationName]
         if minName is not None:

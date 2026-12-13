@@ -22,6 +22,11 @@
  * OF THIS SOFTWARE.
  */
 
+/**
+ * @file tif_luv.c
+ * @brief Implement SGILog luminance and LogLuv row compression and translation.
+ */
+
 #include "tiffiop.h"
 #ifdef LOGLUV_SUPPORT
 
@@ -155,29 +160,150 @@
  * State block for each open TIFF
  * file using LogLuv compression/decompression.
  */
+/**
+ * @brief Name the SGILog codec-owned translation state.
+ * @ingroup libtiff_private_sgilog
+ */
 typedef struct logLuvState LogLuvState;
 
+/**
+ * @brief Own SGILog translation pixels and selected format conversion.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Keep state and saved callback code live until cleanup. tbuf belongs to
+ * the codec; caller pixel buffers remain borrowed and are not retained.
+ */
 struct logLuvState
 {
-    int encoder_state; /* 1 if encoder correctly initialized */
-    int user_datafmt;  /* user data format */
-    int encode_meth;   /* encoding method */
-    int pixel_size;    /* bytes per pixel */
+    /**
+     * @brief One after successful encoder setup, controlling close-time
+     * metadata changes.
+     */
+    int encoder_state;
+    /**
+     * @brief Cached application format, initially UNKNOWN; rejected assignments
+     * can remain cached.
+     */
+    int user_datafmt;
+    /**
+     * @brief Cached no-dither/random-dither mode; invalid attempts can remain
+     * after rejection.
+     */
+    int encode_meth;
+    /** @brief Positive bytes per application-facing pixel after setup. */
+    int pixel_size;
 
-    uint8_t *tbuf;    /* translation buffer */
-    tmsize_t tbuflen; /* buffer length */
+    /**
+     * @brief Owned Ext aligned translation storage, released during cleanup.
+     */
+    void *tbuf;
+    /** @brief Translation capacity in pixels, not bytes. */
+    tmsize_t tbuflen;
+    /**
+     * @brief Translate pixels between caller bytes and packed codec staging.
+     * @ingroup libtiff_private_sgilog
+     *
+     * Invoked synchronously. First argument [in,out] is borrowed LogLuvState,
+     * second [in,out] is borrowed caller pixel storage (input for encoding,
+     * output for decoding), third [in] is a nonnegative pixel count within both
+     * capacities. Wide caller bytes may be unaligned; tbuf is allocator
+     * aligned. No pointer retention or ownership transfer. Encoding can mutate
+     * shared dither/perimeter state; there is no return status. The selected
+     * concrete converter states its representation and direction.
+     */
     void (*tfunc)(LogLuvState *, uint8_t *, tmsize_t);
 
-    TIFFVSetMethod vgetparent; /* super-class method */
-    TIFFVSetMethod vsetparent; /* super-class method */
+    /**
+     * @brief Borrowed saved parent getter under the declared compatible method
+     * type.
+     */
+    TIFFVSetMethod vgetparent;
+    /** @brief Borrowed saved parent setter restored during cleanup. */
+    TIFFVSetMethod vsetparent;
 };
 
 #define DecoderState(tif) ((LogLuvState *)(tif)->tif_data)
 #define EncoderState(tif) ((LogLuvState *)(tif)->tif_data)
 
-#define SGILOGDATAFMT_UNKNOWN -1
+#define SGILOGDATAFMT_UNKNOWN (-1)
 
 #define MINRUN 4 /* minimum run length */
+
+/**
+ * @brief Flush the raw data buffer when fewer than @p need bytes remain.
+ * @ingroup libtiff_private_sgilog
+ *
+ * If the local remaining count (*occ) already satisfies @p need,
+ * returns immediately with no I/O.  Otherwise publishes the local
+ * cursor into tif->tif_rawcp / tif->tif_rawcc, calls
+ * TIFFFlushData1(), and reloads *opp / *occ from the refreshed
+ * handle state.  A successful flush can never provide more than
+ * tif_rawdatasize bytes, so the caller must still verify capacity
+ * via LogLuvFits() before writing.  On flush failure *opp and *occ
+ * are not reloaded; diagnostics are emitted by TIFFFlushData1.
+ * No allocation occurs; opp and occ are borrowed in/out pointers.
+ *
+ * @param[in,out] tif Live SGILog handle whose raw cursor and count
+ * may change across the flush.
+ * @param[in,out] opp Borrowed pointer to the encoder's local raw
+ * output cursor; updated on successful flush.
+ * @param[in,out] occ Borrowed pointer to the local remaining byte
+ * count; updated on successful flush.
+ * @param[in] need Minimum bytes the caller requires before writing.
+ * @return One if *occ already provided @p need bytes or the flush
+ * succeeded (a successful flush still does not guarantee @p need
+ * bytes; the caller must re-check, e.g. via LogLuvFits()); zero if
+ * TIFFFlushData1() failed.
+ */
+static int LogLuvReserve(TIFF *tif, uint8_t **opp, tmsize_t *occ, tmsize_t need)
+{
+    if (*occ >= need)
+    {
+        return (1);
+    }
+    tif->tif_rawcp = *opp;
+    tif->tif_rawcc = tif->tif_rawdatasize - *occ;
+    if (!TIFFFlushData1(tif))
+    {
+        return (0);
+    }
+    *opp = tif->tif_rawcp;
+    *occ = tif->tif_rawdatasize - tif->tif_rawcc;
+    return (1);
+}
+
+/**
+ * @brief Verify that @p need bytes fit before the raw buffer end.
+ * @ingroup libtiff_private_sgilog
+ *
+ * One loop iteration of the run-length encoders can emit a 128-byte
+ * literal block followed by a 2-byte run; a raw data buffer smaller
+ * than that used to be silently overrun.  This helper reports an
+ * error via TIFFErrorExtR() and returns zero instead.  It does not
+ * write to the raw buffer or modify any cursor.
+ *
+ * @param[in] tif Live SGILog handle; only tif_rawdata and
+ * tif_rawdatasize are read.
+ * @param[in] module Borrowed diagnostic prefix string.
+ * @param[in] op Borrowed pointer to the current output cursor
+ * within the raw buffer.
+ * @param[in] need Number of bytes the next write unit requires.
+ * @return One if @p need bytes fit between @p op and the buffer
+ * end; zero otherwise (error already reported).
+ */
+static int LogLuvFits(TIFF *tif, const char *module, const uint8_t *op,
+                      tmsize_t need)
+{
+    if (need <= (tmsize_t)(tif->tif_rawdata + tif->tif_rawdatasize - op))
+    {
+        return (1);
+    }
+    TIFFErrorExtR(tif, module,
+                  "Raw data buffer of %" TIFF_SSIZE_FORMAT
+                  " bytes is too small for SGILog encoding",
+                  tif->tif_rawdatasize);
+    return (0);
+}
 
 static void L16toL16(LogLuvState *sp, uint8_t *op, tmsize_t n);
 static void L16fromL16(LogLuvState *sp, uint8_t *op, tmsize_t n);
@@ -186,6 +312,31 @@ static void LuvRawFromRaw(LogLuvState *sp, uint8_t *op, tmsize_t n);
 
 /*
  * Decode a string of 16-bit gray pixels.
+ */
+/**
+ * @brief Decode two compressed luminance byte planes and translate one row.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires successful setup, sample zero, positive pixel_size and a complete
+ * nonnegative pixel extent; a translation buffer shorter than the row is
+ * diagnosed and rejected. Reconstructs staging from two run-length coded
+ * byte planes, then copies encoded values or invokes tfunc. Compressed runs
+ * are clipped to the requested pixel count. Short input diagnoses, commits
+ * consumed raw cursors and zeroes the occ caller bytes, as does a
+ * too-short translation buffer; output conversion is deferred until staging
+ * succeeds. State/tbuf/raw progress can
+ * change on failure. No allocation, direct client I/O, shared-state access
+ * or caller ownership transfer.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle operations.
+ * @param[out] op Caller output for occ/pixel_size pixels in the selected
+ * user format.
+ * @param[in] occ Nonnegative whole-pixel output byte count.
+ * @param[in] s Sample zero; row methods assert this for contiguous/gray
+ * coding.
+ * @return One after reconstructed output, zero on translation-capacity or
+ * short-input rejection.
  */
 static int LogL16Decode(TIFF *tif, uint8_t *op, tmsize_t occ, uint16_t s)
 {
@@ -208,11 +359,13 @@ static int LogL16Decode(TIFF *tif, uint8_t *op, tmsize_t occ, uint16_t s)
 
     if (sp->tbuflen < npixels)
     {
+        /* Clear the part of the buffer that is not written. */
+        _TIFFmemset(op, 0, occ);
         TIFFErrorExtR(tif, module, "Translation buffer too short");
         return (0);
     }
     tp = (int16_t *)sp->tbuf;
-    _TIFFmemset((void *)tp, 0, (tmsize_t)((size_t)npixels * sizeof(tp[0])));
+    _TIFFmemset((void *)tp, 0, npixels * (tmsize_t)sizeof(tp[0]));
 
     bp = (unsigned char *)tif->tif_rawcp;
     cc = tif->tif_rawcc;
@@ -224,22 +377,32 @@ static int LogL16Decode(TIFF *tif, uint8_t *op, tmsize_t occ, uint16_t s)
             if (*bp >= 128)
             { /* run */
                 if (cc < 2)
+                {
                     break;
+                }
                 rc = *bp++ + (2 - 128);
                 b = (int16_t)(*bp++ << shft);
                 cc -= 2;
                 while (rc-- && i < npixels)
-                    tp[i++] |= b;
+                {
+                    tp[i] = (int16_t)(tp[i] | b);
+                    i++;
+                }
             }
             else
             {               /* non-run */
                 rc = *bp++; /* nul is noop */
                 while (--cc && rc-- && i < npixels)
-                    tp[i++] |= (int16_t)(*bp++ << shft);
+                {
+                    tp[i] = (int16_t)(tp[i] | (int16_t)(*bp++ << shft));
+                    i++;
+                }
             }
         }
         if (i != npixels)
         {
+            /* Clear the part of the buffer that is not written. */
+            _TIFFmemset(op, 0, occ);
             TIFFErrorExtR(tif, module,
                           "Not enough data at row %" PRIu32
                           " (short %" TIFF_SSIZE_FORMAT " pixels)",
@@ -250,9 +413,13 @@ static int LogL16Decode(TIFF *tif, uint8_t *op, tmsize_t occ, uint16_t s)
         }
     }
     if (sp->user_datafmt == SGILOGDATAFMT_16BIT)
+    {
         L16toL16(sp, op, npixels);
+    }
     else
+    {
         (*sp->tfunc)(sp, op, npixels);
+    }
     tif->tif_rawcp = (uint8_t *)bp;
     tif->tif_rawcc = cc;
     return (1);
@@ -260,6 +427,30 @@ static int LogL16Decode(TIFF *tif, uint8_t *op, tmsize_t occ, uint16_t s)
 
 /*
  * Decode a string of 24-bit pixels.
+ */
+/**
+ * @brief Decode three stored bytes per packed colour pixel and translate one
+ * row.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires successful setup, sample zero, positive pixel_size and a complete
+ * nonnegative pixel extent; a translation buffer shorter than the row is
+ * diagnosed and rejected. Unpacks fixed three-byte pixels into staging
+ * (there is no run coding), then copies raw values or invokes tfunc. Short
+ * input diagnoses, commits consumed raw cursors and zeroes the occ caller
+ * bytes, as does a too-short translation buffer. State/tbuf/raw progress can
+ * change on failure. No allocation, direct client I/O, shared-state access or
+ * caller ownership transfer.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle operations.
+ * @param[out] op Caller output for occ/pixel_size pixels in the selected
+ * user format.
+ * @param[in] occ Nonnegative whole-pixel output byte count.
+ * @param[in] s Sample zero; row methods assert this for contiguous/gray
+ * coding.
+ * @return One after reconstructed output, zero on translation-capacity or
+ * short-input rejection.
  */
 static int LogLuvDecode24(TIFF *tif, uint8_t *op, tmsize_t occ, uint16_t s)
 {
@@ -279,6 +470,8 @@ static int LogLuvDecode24(TIFF *tif, uint8_t *op, tmsize_t occ, uint16_t s)
 
     if (sp->tbuflen < npixels)
     {
+        /* Clear the part of the buffer that is not written. */
+        _TIFFmemset(op, 0, occ);
         TIFFErrorExtR(tif, module, "Translation buffer too short");
         return (0);
     }
@@ -296,6 +489,8 @@ static int LogLuvDecode24(TIFF *tif, uint8_t *op, tmsize_t occ, uint16_t s)
     tif->tif_rawcc = cc;
     if (i != npixels)
     {
+        /* Clear the part of the buffer that is not written. */
+        _TIFFmemset(op, 0, occ);
         TIFFErrorExtR(tif, module,
                       "Not enough data at row %" PRIu32
                       " (short %" TIFF_SSIZE_FORMAT " pixels)",
@@ -303,14 +498,42 @@ static int LogLuvDecode24(TIFF *tif, uint8_t *op, tmsize_t occ, uint16_t s)
         return (0);
     }
     if (sp->user_datafmt == SGILOGDATAFMT_RAW)
+    {
         LuvRawToRaw(sp, op, npixels);
+    }
     else
+    {
         (*sp->tfunc)(sp, op, npixels);
+    }
     return (1);
 }
 
 /*
  * Decode a string of 32-bit pixels.
+ */
+/**
+ * @brief Decode four compressed colour byte planes and translate one row.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires successful setup, sample zero, positive pixel_size and a complete
+ * nonnegative pixel extent; a translation buffer shorter than the row is
+ * diagnosed and rejected. Reconstructs staging from four run-length coded
+ * byte planes, then copies raw values or invokes tfunc. Compressed runs are
+ * clipped to the requested pixel count. Short input diagnoses, commits
+ * consumed raw cursors and zeroes the occ caller bytes, as does a too-short
+ * translation buffer; output conversion is deferred until staging succeeds.
+ * State/tbuf/raw progress can change on failure. No allocation, direct client
+ * I/O, shared-state access or caller ownership transfer.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle operations.
+ * @param[out] op Caller output for occ/pixel_size pixels in the selected
+ * user format.
+ * @param[in] occ Nonnegative whole-pixel output byte count.
+ * @param[in] s Sample zero; row methods assert this for contiguous/gray
+ * coding.
+ * @return One after reconstructed output, zero on translation-capacity or
+ * short-input rejection.
  */
 static int LogLuvDecode32(TIFF *tif, uint8_t *op, tmsize_t occ, uint16_t s)
 {
@@ -334,11 +557,13 @@ static int LogLuvDecode32(TIFF *tif, uint8_t *op, tmsize_t occ, uint16_t s)
 
     if (sp->tbuflen < npixels)
     {
+        /* Clear the part of the buffer that is not written. */
+        _TIFFmemset(op, 0, occ);
         TIFFErrorExtR(tif, module, "Translation buffer too short");
         return (0);
     }
     tp = (uint32_t *)sp->tbuf;
-    _TIFFmemset((void *)tp, 0, (tmsize_t)((size_t)npixels * sizeof(tp[0])));
+    _TIFFmemset((void *)tp, 0, npixels * (tmsize_t)sizeof(tp[0]));
 
     bp = (unsigned char *)tif->tif_rawcp;
     cc = tif->tif_rawcc;
@@ -350,22 +575,30 @@ static int LogLuvDecode32(TIFF *tif, uint8_t *op, tmsize_t occ, uint16_t s)
             if (*bp >= 128)
             { /* run */
                 if (cc < 2)
+                {
                     break;
+                }
                 rc = *bp++ + (2 - 128);
                 b = (uint32_t)*bp++ << shft;
                 cc -= 2;
                 while (rc-- && i < npixels)
+                {
                     tp[i++] |= b;
+                }
             }
             else
             {               /* non-run */
                 rc = *bp++; /* nul is noop */
                 while (--cc && rc-- && i < npixels)
+                {
                     tp[i++] |= (uint32_t)*bp++ << shft;
+                }
             }
         }
         if (i != npixels)
         {
+            /* Clear the part of the buffer that is not written. */
+            _TIFFmemset(op, 0, occ);
             TIFFErrorExtR(tif, module,
                           "Not enough data at row %" PRIu32
                           " (short %" TIFF_SSIZE_FORMAT " pixels)",
@@ -376,9 +609,13 @@ static int LogLuvDecode32(TIFF *tif, uint8_t *op, tmsize_t occ, uint16_t s)
         }
     }
     if (sp->user_datafmt == SGILOGDATAFMT_RAW)
+    {
         LuvRawToRaw(sp, op, npixels);
+    }
     else
+    {
         (*sp->tfunc)(sp, op, npixels);
+    }
     tif->tif_rawcp = (uint8_t *)bp;
     tif->tif_rawcc = cc;
     return (1);
@@ -389,20 +626,59 @@ static int LogLuvDecode32(TIFF *tif, uint8_t *op, tmsize_t occ, uint16_t s)
  * maintain synchrony with the encode algorithm, which
  * is row by row.
  */
+/**
+ * @brief Decode complete SGILog strip rows through the selected row callback.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Queries the positive decoded scanline byte size, rejects fractional
+ * requests and dispatches one row at a time. Requires nonnegative
+ * complete-row extent and a selected callback. Continues for nonzero row
+ * status; installed SGILog row decoders use zero/one. A zero row size or
+ * fractional request zeroes all cc caller bytes; a row failure zeroes the
+ * failed row and every later one. Earlier rows, raw state and codec/file
+ * progress remain on failure. No result allocation or
+ * ownership transfer; row decoder effects apply.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle operations.
+ * @param[out] bp Caller output of cc bytes.
+ * @param[in] cc Byte count; a nonnegative multiple of TIFFScanlineSize.
+ * @param[in] s Sample zero; row methods assert this for contiguous/gray
+ * coding.
+ * @return One when all bytes processed, zero on zero-row-size, fractional
+ * extent or row failure.
+ */
 static int LogLuvDecodeStrip(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
 {
     tmsize_t rowlen = TIFFScanlineSize(tif);
 
     if (rowlen == 0)
+    {
+        /* Clear the part of the buffer that is not written. */
+        _TIFFmemset(bp, 0, cc);
         return 0;
+    }
 
-    assert(cc % rowlen == 0);
+    if (cc % rowlen != 0)
+    {
+        /* Clear the part of the buffer that is not written. */
+        _TIFFmemset(bp, 0, cc);
+        TIFFErrorExtR(tif, "LogLuvDecodeStrip",
+                      "Fractional scanline cannot be read");
+        return 0;
+    }
     while (cc && (*tif->tif_decoderow)(tif, bp, rowlen, s))
     {
         bp += rowlen;
         cc -= rowlen;
     }
-    return (cc == 0);
+    if (cc)
+    {
+        /* Clear the part of the buffer that is not written. */
+        _TIFFmemset(bp, 0, cc);
+        return (0);
+    }
+    return (1);
 }
 
 /*
@@ -410,24 +686,87 @@ static int LogLuvDecodeStrip(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
  * maintain synchrony with the encode algorithm, which
  * is row by row.
  */
+/**
+ * @brief Decode complete SGILog tile rows through the selected row callback.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Queries the positive decoded tile-row byte size, rejects fractional
+ * requests and dispatches one row at a time. Requires nonnegative
+ * complete-row extent and a selected callback. Continues for nonzero row
+ * status; installed SGILog row decoders use zero/one. A zero row size or
+ * fractional request zeroes all cc caller bytes; a row failure zeroes the
+ * failed row and every later one. Earlier rows, raw state and codec/file
+ * progress remain on failure. No result allocation or
+ * ownership transfer; row decoder effects apply.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle operations.
+ * @param[out] bp Caller output of cc bytes.
+ * @param[in] cc Byte count; a nonnegative multiple of TIFFTileRowSize.
+ * @param[in] s Sample zero; row methods assert this for contiguous/gray
+ * coding.
+ * @return One when all bytes processed, zero on zero-row-size, fractional
+ * extent or row failure.
+ */
 static int LogLuvDecodeTile(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
 {
     tmsize_t rowlen = TIFFTileRowSize(tif);
 
     if (rowlen == 0)
+    {
+        /* Clear the part of the buffer that is not written. */
+        _TIFFmemset(bp, 0, cc);
         return 0;
+    }
 
-    assert(cc % rowlen == 0);
+    if (cc % rowlen != 0)
+    {
+        /* Clear the part of the buffer that is not written. */
+        _TIFFmemset(bp, 0, cc);
+        TIFFErrorExtR(tif, "LogLuvDecodeTile",
+                      "Fractional scanline cannot be read");
+        return 0;
+    }
     while (cc && (*tif->tif_decoderow)(tif, bp, rowlen, s))
     {
         bp += rowlen;
         cc -= rowlen;
     }
-    return (cc == 0);
+    if (cc)
+    {
+        /* Clear the part of the buffer that is not written. */
+        _TIFFmemset(bp, 0, cc);
+        return (0);
+    }
+    return (1);
 }
 
 /*
  * Encode a row of 16-bit pixels.
+ */
+/**
+ * @brief Translate one input row and emit luminance byte-plane runs.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires successful setup, sample zero, positive pixel_size and complete
+ * nonnegative pixel input; a translation buffer shorter than the row is
+ * diagnosed and rejected. Copies native encoded/raw input or invokes tfunc,
+ * then writes cached output and flushes as needed through LogLuvReserve().
+ * Before each write, LogLuvFits() checks the space left in the raw buffer, so
+ * a buffer too small for a literal packet (up to 128 bytes) or run is
+ * diagnosed and rejected instead of overrun. Input remains caller-owned and
+ * unchanged; translation may mutate shared dithering state, requiring
+ * cross-thread serialisation. Flush errors diagnose where detected and can
+ * leave partial stream/file progress. No rollback or ownership transfer.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle and shared dithering operations.
+ * @param[in] bp Caller input of cc bytes.
+ * @param[in] cc Nonnegative byte count of whole user pixels.
+ * @param[in] s Sample zero; row methods assert this for contiguous/gray
+ * coding.
+ * @return One after row bytes buffered, zero on capacity validation or
+ * flush failure.
  */
 static int LogL16Encode(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
 {
@@ -456,9 +795,13 @@ static int LogL16Encode(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
         return (0);
     }
     if (sp->user_datafmt == SGILOGDATAFMT_16BIT)
+    {
         L16fromL16(sp, bp, npixels);
+    }
     else
+    {
         (*sp->tfunc)(sp, bp, npixels);
+    }
     /* compress each byte string */
     op = tif->tif_rawcp;
     occ = tif->tif_rawdatasize - tif->tif_rawcc;
@@ -466,14 +809,9 @@ static int LogL16Encode(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
     {
         for (i = 0; i < npixels; i += rc)
         {
-            if (occ < 4)
+            if (!LogLuvReserve(tif, &op, &occ, 4))
             {
-                tif->tif_rawcp = op;
-                tif->tif_rawcc = tif->tif_rawdatasize - occ;
-                if (!TIFFFlushData1(tif))
-                    return (0);
-                op = tif->tif_rawcp;
-                occ = tif->tif_rawdatasize - tif->tif_rawcc;
+                return (0);
             }
             mask = 0xff << shft; /* find next run */
             for (beg = i; beg < npixels; beg += rc)
@@ -482,36 +820,48 @@ static int LogL16Encode(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
                 rc = 1;
                 while (rc < 127 + 2 && beg + rc < npixels &&
                        (tp[beg + rc] & mask) == b)
+                {
                     rc++;
+                }
                 if (rc >= MINRUN)
+                {
                     break; /* long enough */
+                }
             }
             if (beg - i > 1 && beg - i < MINRUN)
             {
                 b = (int16_t)(tp[i] & mask); /*check short run */
                 j = i + 1;
                 while ((tp[j++] & mask) == b)
+                {
                     if (j == beg)
                     {
+                        if (!LogLuvFits(tif, module, op, 2))
+                        {
+                            return (0);
+                        }
                         *op++ = (uint8_t)(128 - 2 + j - i);
                         *op++ = (uint8_t)(b >> shft);
                         occ -= 2;
                         i = beg;
                         break;
                     }
+                }
             }
             while (i < beg)
             { /* write out non-run */
-                if ((j = beg - i) > 127)
-                    j = 127;
-                if (occ < j + 3)
+                j = beg - i;
+                if (j > 127)
                 {
-                    tif->tif_rawcp = op;
-                    tif->tif_rawcc = tif->tif_rawdatasize - occ;
-                    if (!TIFFFlushData1(tif))
-                        return (0);
-                    op = tif->tif_rawcp;
-                    occ = tif->tif_rawdatasize - tif->tif_rawcc;
+                    j = 127;
+                }
+                if (!LogLuvReserve(tif, &op, &occ, j + 3))
+                {
+                    return (0);
+                }
+                if (!LogLuvFits(tif, module, op, j + 1))
+                {
+                    return (0);
                 }
                 *op++ = (uint8_t)j;
                 occ--;
@@ -523,12 +873,18 @@ static int LogL16Encode(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
             }
             if (rc >= MINRUN)
             { /* write out run */
+                if (!LogLuvFits(tif, module, op, 2))
+                {
+                    return (0);
+                }
                 *op++ = (uint8_t)(128 - 2 + rc);
                 *op++ = (uint8_t)(tp[beg] >> shft & 0xff);
                 occ -= 2;
             }
             else
+            {
                 rc = 0;
+            }
         }
     }
     tif->tif_rawcp = op;
@@ -539,6 +895,30 @@ static int LogL16Encode(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
 
 /*
  * Encode a row of 24-bit pixels.
+ */
+/**
+ * @brief Translate one input row and emit three-byte packed colour pixels.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires successful setup, sample zero, positive pixel_size and complete
+ * nonnegative pixel input; a translation buffer shorter than the row is
+ * diagnosed and rejected. Copies native encoded/raw input or invokes tfunc,
+ * then writes cached output and flushes as needed. A raw buffer that cannot
+ * hold three bytes after a flush is diagnosed and rejected instead of
+ * overrun. Input remains caller-owned and unchanged;
+ * translation may mutate the shared _TIFFRand dithering state and lazily fill
+ * the shared oog_encode table, requiring cross-thread serialisation. Flush
+ * errors diagnose where detected and can leave partial stream/file progress. No
+ * rollback or ownership transfer.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle and shared dithering operations.
+ * @param[in] bp Caller input of cc bytes.
+ * @param[in] cc Nonnegative byte count of whole user pixels.
+ * @param[in] s Sample zero; row methods assert this for contiguous/gray
+ * coding.
+ * @return One after row bytes buffered, zero on capacity validation or
+ * flush failure.
  */
 static int LogLuvEncode24(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
 {
@@ -562,22 +942,25 @@ static int LogLuvEncode24(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
         return (0);
     }
     if (sp->user_datafmt == SGILOGDATAFMT_RAW)
+    {
         LuvRawFromRaw(sp, bp, npixels);
+    }
     else
+    {
         (*sp->tfunc)(sp, bp, npixels);
+    }
     /* write out encoded pixels */
     op = tif->tif_rawcp;
     occ = tif->tif_rawdatasize - tif->tif_rawcc;
     for (i = npixels; i--;)
     {
-        if (occ < 3)
+        if (!LogLuvReserve(tif, &op, &occ, 3))
         {
-            tif->tif_rawcp = op;
-            tif->tif_rawcc = tif->tif_rawdatasize - occ;
-            if (!TIFFFlushData1(tif))
-                return (0);
-            op = tif->tif_rawcp;
-            occ = tif->tif_rawdatasize - tif->tif_rawcc;
+            return (0);
+        }
+        if (!LogLuvFits(tif, module, op, 3))
+        {
+            return (0);
         }
         *op++ = (uint8_t)(*tp >> 16);
         *op++ = (uint8_t)(*tp >> 8 & 0xff);
@@ -592,6 +975,30 @@ static int LogLuvEncode24(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
 
 /*
  * Encode a row of 32-bit pixels.
+ */
+/**
+ * @brief Translate one input row and emit colour byte-plane runs.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires successful setup, sample zero, positive pixel_size and complete
+ * nonnegative pixel input; a translation buffer shorter than the row is
+ * diagnosed and rejected. Copies native encoded/raw input or invokes tfunc,
+ * then writes cached output and flushes as needed through LogLuvReserve().
+ * Before each write, LogLuvFits() checks the space left in the raw buffer, so
+ * a buffer too small for a literal packet (up to 128 bytes) or run is
+ * diagnosed and rejected instead of overrun. Input remains caller-owned and
+ * unchanged; translation may mutate shared dithering state, requiring
+ * cross-thread serialisation. Flush errors diagnose where detected and can
+ * leave partial stream/file progress. No rollback or ownership transfer.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle and shared dithering operations.
+ * @param[in] bp Caller input of cc bytes.
+ * @param[in] cc Nonnegative byte count of whole user pixels.
+ * @param[in] s Sample zero; row methods assert this for contiguous/gray
+ * coding.
+ * @return One after row bytes buffered, zero on capacity validation or
+ * flush failure.
  */
 static int LogLuvEncode32(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
 {
@@ -621,9 +1028,13 @@ static int LogLuvEncode32(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
         return (0);
     }
     if (sp->user_datafmt == SGILOGDATAFMT_RAW)
+    {
         LuvRawFromRaw(sp, bp, npixels);
+    }
     else
+    {
         (*sp->tfunc)(sp, bp, npixels);
+    }
     /* compress each byte string */
     op = tif->tif_rawcp;
     occ = tif->tif_rawdatasize - tif->tif_rawcc;
@@ -632,14 +1043,9 @@ static int LogLuvEncode32(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
         const uint32_t mask = 0xffU << shft; /* find next run */
         for (i = 0; i < npixels; i += rc)
         {
-            if (occ < 4)
+            if (!LogLuvReserve(tif, &op, &occ, 4))
             {
-                tif->tif_rawcp = op;
-                tif->tif_rawcc = tif->tif_rawdatasize - occ;
-                if (!TIFFFlushData1(tif))
-                    return (0);
-                op = tif->tif_rawcp;
-                occ = tif->tif_rawdatasize - tif->tif_rawcc;
+                return (0);
             }
             for (beg = i; beg < npixels; beg += rc)
             {
@@ -647,36 +1053,48 @@ static int LogLuvEncode32(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
                 rc = 1;
                 while (rc < 127 + 2 && beg + rc < npixels &&
                        (tp[beg + rc] & mask) == b)
+                {
                     rc++;
+                }
                 if (rc >= MINRUN)
+                {
                     break; /* long enough */
+                }
             }
             if (beg - i > 1 && beg - i < MINRUN)
             {
                 b = tp[i] & mask; /* check short run */
                 j = i + 1;
                 while ((tp[j++] & mask) == b)
+                {
                     if (j == beg)
                     {
+                        if (!LogLuvFits(tif, module, op, 2))
+                        {
+                            return (0);
+                        }
                         *op++ = (uint8_t)(128 - 2 + j - i);
                         *op++ = (uint8_t)(b >> shft);
                         occ -= 2;
                         i = beg;
                         break;
                     }
+                }
             }
             while (i < beg)
             { /* write out non-run */
-                if ((j = beg - i) > 127)
-                    j = 127;
-                if (occ < j + 3)
+                j = beg - i;
+                if (j > 127)
                 {
-                    tif->tif_rawcp = op;
-                    tif->tif_rawcc = tif->tif_rawdatasize - occ;
-                    if (!TIFFFlushData1(tif))
-                        return (0);
-                    op = tif->tif_rawcp;
-                    occ = tif->tif_rawdatasize - tif->tif_rawcc;
+                    j = 127;
+                }
+                if (!LogLuvReserve(tif, &op, &occ, j + 3))
+                {
+                    return (0);
+                }
+                if (!LogLuvFits(tif, module, op, j + 1))
+                {
+                    return (0);
                 }
                 *op++ = (uint8_t)j;
                 occ--;
@@ -688,12 +1106,18 @@ static int LogLuvEncode32(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
             }
             if (rc >= MINRUN)
             { /* write out run */
+                if (!LogLuvFits(tif, module, op, 2))
+                {
+                    return (0);
+                }
                 *op++ = (uint8_t)(128 - 2 + rc);
                 *op++ = (uint8_t)(tp[beg] >> shft & 0xff);
                 occ -= 2;
             }
             else
+            {
                 rc = 0;
+            }
         }
     }
     tif->tif_rawcp = op;
@@ -706,14 +1130,41 @@ static int LogLuvEncode32(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
  * Encode a strip of pixels.  We break it into rows to
  * avoid encoding runs across row boundaries.
  */
+/**
+ * @brief Encode complete SGILog strip rows through the selected row callback.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Queries the positive decoded scanline byte size, rejects fractional
+ * requests and dispatches one row at a time. Requires nonnegative
+ * complete-row extent and a selected callback. Continues only for callback
+ * status exactly one. Earlier rows, raw state and codec/file progress
+ * remain on failure. No result allocation or ownership transfer; row
+ * converter/dither/I/O effects apply.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle and shared dithering operations.
+ * @param[in] bp Caller input of cc bytes.
+ * @param[in] cc Byte count; a nonnegative multiple of TIFFScanlineSize.
+ * @param[in] s Sample zero; row methods assert this for contiguous/gray
+ * coding.
+ * @return One when all bytes processed, zero on zero-row-size, fractional
+ * extent or row failure.
+ */
 static int LogLuvEncodeStrip(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
 {
     tmsize_t rowlen = TIFFScanlineSize(tif);
 
     if (rowlen == 0)
+    {
         return 0;
+    }
 
-    assert(cc % rowlen == 0);
+    if (cc % rowlen != 0)
+    {
+        TIFFErrorExtR(tif, "LogLuvEncodeStrip",
+                      "Fractional scanline cannot be written");
+        return 0;
+    }
     while (cc && (*tif->tif_encoderow)(tif, bp, rowlen, s) == 1)
     {
         bp += rowlen;
@@ -726,14 +1177,41 @@ static int LogLuvEncodeStrip(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
  * Encode a tile of pixels.  We break it into rows to
  * avoid encoding runs across row boundaries.
  */
+/**
+ * @brief Encode complete SGILog tile rows through the selected row callback.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Queries the positive decoded tile-row byte size, rejects fractional
+ * requests and dispatches one row at a time. Requires nonnegative
+ * complete-row extent and a selected callback. Continues only for callback
+ * status exactly one. Earlier rows, raw state and codec/file progress
+ * remain on failure. No result allocation or ownership transfer; row
+ * converter/dither/I/O effects apply.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle and shared dithering operations.
+ * @param[in] bp Caller input of cc bytes.
+ * @param[in] cc Byte count; a nonnegative multiple of TIFFTileRowSize.
+ * @param[in] s Sample zero; row methods assert this for contiguous/gray
+ * coding.
+ * @return One when all bytes processed, zero on zero-row-size, fractional
+ * extent or row failure.
+ */
 static int LogLuvEncodeTile(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
 {
     tmsize_t rowlen = TIFFTileRowSize(tif);
 
     if (rowlen == 0)
+    {
         return 0;
+    }
 
-    assert(cc % rowlen == 0);
+    if (cc % rowlen != 0)
+    {
+        TIFFErrorExtR(tif, "LogLuvEncodeTile",
+                      "Fractional scanline cannot be written");
+        return 0;
+    }
     while (cc && (*tif->tif_encoderow)(tif, bp, rowlen, s) == 1)
     {
         bp += rowlen;
@@ -764,11 +1242,25 @@ static int LogLuvEncodeTile(TIFF *tif, uint8_t *bp, tmsize_t cc, uint16_t s)
 #define TIFF_RAND_MAX 32767
 
 // From POSIX.1-2001 as an example of an implementation of rand()
+/**
+ * @brief Advance the shared SGILog pseudo-random dither generator.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Seeds a static counter from time when zero, advances a fixed
+ * linear-congruential recurrence and returns fifteen output bits. State is
+ * process-global and unsynchronised; serialise all calls/dithered
+ * conversions across threads. No heap allocation, TIFF diagnostics, client
+ * I/O, returned storage or ownership transfer.
+ *
+ * @return Pseudo-random integer from zero through TIFF_RAND_MAX.
+ */
 static uint32_t _TIFFRand(void)
 {
     static uint32_t nCounter = 0;
     if (!nCounter)
+    {
         nCounter = (uint32_t)(time(NULL) & UINT32_MAX);
+    }
     ++nCounter;
     uint32_t nCounterLocal =
         (uint32_t)(((uint64_t)(nCounter) * 1103515245U + 12345U) & UINT32_MAX);
@@ -776,10 +1268,26 @@ static uint32_t _TIFFRand(void)
     return (nCounterLocal / 65536U) % (TIFF_RAND_MAX + 1);
 }
 
+/**
+ * @brief Quantise a finite value with optional shared random dithering.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires the input and dithered result to fit int. NODITHER casts
+ * directly, otherwise adds uniform approximate half-unit noise from
+ * _TIFFRand before truncation. Serialise shared random-state access. No
+ * heap allocation, client I/O, diagnostics or ownership transfer.
+ *
+ * @param[in] x Finite value whose quantisation and dithered result fit int.
+ * @param[in] m NODITHER for direct truncation, otherwise shared random
+ * dithering.
+ * @return Truncated or dithered integer; no error sentinel.
+ */
 static int tiff_itrunc(double x, int m)
 {
     if (m == SGILOGENCODE_NODITHER)
+    {
         return (int)x;
+    }
     return (int)(x + _TIFFRand() * (1. / TIFF_RAND_MAX) - .5);
 }
 
@@ -792,7 +1300,9 @@ static
     double Y;
 
     if (!Le)
+    {
         return (0.);
+    }
     Y = exp(M_LN2 / 256. * (Le + .5) - M_LN2 * 64.);
     return (!(p16 & 0x8000) ? Y : -Y);
 }
@@ -803,13 +1313,21 @@ static
     int LogL16fromY(double Y, int em) /* get 16-bit LogL from Y */
 {
     if (Y >= 1.8371976e19)
+    {
         return (0x7fff);
+    }
     if (Y <= -1.8371976e19)
+    {
         return (0xffff);
+    }
     if (Y > 5.4136769e-20)
+    {
         return tiff_itrunc(256. * (log2(Y) + 64.), em);
+    }
     if (Y < -5.4136769e-20)
+    {
         return (~0x7fff | tiff_itrunc(256. * (log2(-Y) + 64.), em));
+    }
     return (0);
 }
 
@@ -821,6 +1339,17 @@ static
  * them in these per-pixel paths.  _TIFFmemcpy() is an out-of-line wrapper in
  * non-LTO builds.
  */
+/**
+ * @brief Read one native-order float through unaligned bytes.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Uses fixed-size memcpy on sufficient live byte storage. No byte-order
+ * conversion, allocation, I/O, diagnostics, retained pointer or ownership
+ * transfer.
+ *
+ * @param[in] cp Readable bytes for one native value; unaligned allowed.
+ * @return Loaded native value.
+ */
 static float LogLuvLoadFloatNativeUnaligned(const uint8_t *cp)
 {
     float v;
@@ -828,11 +1357,34 @@ static float LogLuvLoadFloatNativeUnaligned(const uint8_t *cp)
     return v;
 }
 
+/**
+ * @brief Write one native-order float through unaligned bytes.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Uses fixed-size memcpy on sufficient live byte storage. No byte-order
+ * conversion, allocation, I/O, diagnostics, retained pointer or ownership
+ * transfer.
+ *
+ * @param[out] cp Writable bytes for one native value; unaligned allowed.
+ * @param[in] v Value to store.
+ */
 static void LogLuvStoreFloatNativeUnaligned(uint8_t *cp, float v)
 {
     memcpy(cp, &v, sizeof(v));
 }
 
+/**
+ * @brief Read one native-order signed sixteen-bit value through unaligned
+ * bytes.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Uses fixed-size memcpy on sufficient live byte storage. No byte-order
+ * conversion, allocation, I/O, diagnostics, retained pointer or ownership
+ * transfer.
+ *
+ * @param[in] cp Readable bytes for one native value; unaligned allowed.
+ * @return Loaded native value.
+ */
 static int16_t LogLuvLoad16NativeUnaligned(const uint8_t *cp)
 {
     int16_t v;
@@ -840,11 +1392,35 @@ static int16_t LogLuvLoad16NativeUnaligned(const uint8_t *cp)
     return v;
 }
 
+/**
+ * @brief Write one native-order signed sixteen-bit value through unaligned
+ * bytes.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Uses fixed-size memcpy on sufficient live byte storage. No byte-order
+ * conversion, allocation, I/O, diagnostics, retained pointer or ownership
+ * transfer.
+ *
+ * @param[out] cp Writable bytes for one native value; unaligned allowed.
+ * @param[in] v Value to store.
+ */
 static void LogLuvStore16NativeUnaligned(uint8_t *cp, int16_t v)
 {
     memcpy(cp, &v, sizeof(v));
 }
 
+/**
+ * @brief Read one native-order unsigned thirty-two-bit value through unaligned
+ * bytes.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Uses fixed-size memcpy on sufficient live byte storage. No byte-order
+ * conversion, allocation, I/O, diagnostics, retained pointer or ownership
+ * transfer.
+ *
+ * @param[in] cp Readable bytes for one native value; unaligned allowed.
+ * @return Loaded native value.
+ */
 static uint32_t LogLuvLoad32NativeUnaligned(const uint8_t *cp)
 {
     uint32_t v;
@@ -852,11 +1428,39 @@ static uint32_t LogLuvLoad32NativeUnaligned(const uint8_t *cp)
     return v;
 }
 
+/**
+ * @brief Write one native-order unsigned thirty-two-bit value through unaligned
+ * bytes.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Uses fixed-size memcpy on sufficient live byte storage. No byte-order
+ * conversion, allocation, I/O, diagnostics, retained pointer or ownership
+ * transfer.
+ *
+ * @param[out] cp Writable bytes for one native value; unaligned allowed.
+ * @param[in] v Value to store.
+ */
 static void LogLuvStore32NativeUnaligned(uint8_t *cp, uint32_t v)
 {
     memcpy(cp, &v, sizeof(v));
 }
 
+/**
+ * @brief Copy encoded luminance words from staging to native caller bytes.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Copies n native
+ * int16_t words one at a time through the unaligned store helper; no
+ * conversion, dithering or shared state. No allocation, I/O, diagnostics or
+ * status result.
+ *
+ * @param[in] sp Borrowed live codec state whose aligned translation storage
+ * holds n staged pixels; encode_meth is not used.
+ * @param[out] op Caller output of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void L16toL16(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     int16_t *l16 = (int16_t *)sp->tbuf;
@@ -868,6 +1472,22 @@ static void L16toL16(LogLuvState *sp, uint8_t *op, tmsize_t n)
     }
 }
 
+/**
+ * @brief Copy native caller luminance words into staging.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Copies n native
+ * int16_t words one at a time through the unaligned load helper; no
+ * conversion, dithering or shared state. No allocation, I/O, diagnostics or
+ * status result.
+ *
+ * @param[in,out] sp Borrowed live codec state whose aligned translation
+ * storage receives n staged pixels; encode_meth is not used.
+ * @param[in] op Caller input of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void L16fromL16(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     int16_t *l16 = (int16_t *)sp->tbuf;
@@ -879,6 +1499,22 @@ static void L16fromL16(LogLuvState *sp, uint8_t *op, tmsize_t n)
     }
 }
 
+/**
+ * @brief Copy packed LogLuv words from staging to native caller bytes.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Copies n native
+ * uint32_t words one at a time through the unaligned store helper; no
+ * conversion, dithering or shared state. No allocation, I/O, diagnostics or
+ * status result.
+ *
+ * @param[in] sp Borrowed live codec state whose aligned translation storage
+ * holds n staged pixels; encode_meth is not used.
+ * @param[out] op Caller output of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void LuvRawToRaw(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     uint32_t *luv = (uint32_t *)sp->tbuf;
@@ -890,6 +1526,22 @@ static void LuvRawToRaw(LogLuvState *sp, uint8_t *op, tmsize_t n)
     }
 }
 
+/**
+ * @brief Copy native caller LogLuv words into staging.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Copies n native
+ * uint32_t words one at a time through the unaligned load helper; no
+ * conversion, dithering or shared state. No allocation, I/O, diagnostics or
+ * status result.
+ *
+ * @param[in,out] sp Borrowed live codec state whose aligned translation
+ * storage receives n staged pixels; encode_meth is not used.
+ * @param[in] op Caller input of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void LuvRawFromRaw(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     uint32_t *luv = (uint32_t *)sp->tbuf;
@@ -901,6 +1553,22 @@ static void LuvRawFromRaw(LogLuvState *sp, uint8_t *op, tmsize_t n)
     }
 }
 
+/**
+ * @brief Convert staged LogL16 values to native float luminance.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Decodes each code with
+ * LogL16toY and stores one native float per pixel; unaligned output is
+ * allowed. Touches no shared state. No allocation, I/O, diagnostics or
+ * status result.
+ *
+ * @param[in] sp Borrowed live codec state whose aligned translation storage
+ * holds n staged pixels; encode_meth is not used.
+ * @param[out] op Caller output of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void L16toY(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     int16_t *l16 = (int16_t *)sp->tbuf;
@@ -912,10 +1580,25 @@ static void L16toY(LogLuvState *sp, uint8_t *op, tmsize_t n)
     }
 }
 
+/**
+ * @brief Convert staged LogL16 values to clipped gamma-two grayscale bytes.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Decodes each code with
+ * LogL16toY and writes one byte per pixel as 256*sqrt(Y), clipped to 0..255.
+ * Touches no shared state. No allocation, I/O, diagnostics or status result.
+ *
+ * @param[in] sp Borrowed live codec state whose aligned translation storage
+ * holds n staged pixels; encode_meth is not used.
+ * @param[out] op Caller output of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void L16toGry(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     int16_t *l16 = (int16_t *)sp->tbuf;
-    uint8_t *gp = (uint8_t *)op;
+    uint8_t *gp = op;
 
     while (n-- > 0)
     {
@@ -926,6 +1609,24 @@ static void L16toGry(LogLuvState *sp, uint8_t *op, tmsize_t n)
     }
 }
 
+/**
+ * @brief Quantise native float luminance into staged LogL16 codes.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Encodes one native
+ * float per pixel (unaligned input allowed) with LogL16fromY. When
+ * encode_meth is SGILOGENCODE_RANDITHER, dithering advances the
+ * process-global, unsynchronised _TIFFRand state; serialise such calls
+ * across threads. No allocation, I/O, diagnostics or status result.
+ *
+ * @param[in,out] sp Borrowed live codec state whose aligned translation
+ * storage receives n staged pixels; encode_meth selects truncation or
+ * random dithering.
+ * @param[in] op Caller input of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void L16fromY(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     int16_t *l16 = (int16_t *)sp->tbuf;
@@ -964,7 +1665,9 @@ static
     double LogL10toY(int p10) /* compute luminance from 10-bit LogL */
 {
     if (p10 == 0)
+    {
         return (0.);
+    }
     return (exp(M_LN2 / 64. * (p10 + .5) - M_LN2 * 12.));
 }
 
@@ -974,11 +1677,17 @@ static
     int LogL10fromY(double Y, int em) /* get 10-bit LogL from Y */
 {
     if (Y >= 15.742)
+    {
         return (0x3ff);
+    }
     else if (Y <= .00024283)
+    {
         return (0);
+    }
     else
+    {
         return tiff_itrunc(64. * (log2(Y) + 12.), em);
+    }
 }
 
 #define NANGLES 100
@@ -986,6 +1695,20 @@ static
     ((NANGLES * .499999999 / M_PI) * atan2((v) - V_NEU, (u) - U_NEU) +         \
      .5 * NANGLES)
 
+/**
+ * @brief Map out-of-gamut chromaticity to a hue-matched boundary bin.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires finite coordinates with a representable hue index. Lazily fills
+ * a static perimeter lookup from immutable uv_row geometry and nearest
+ * populated angles, then indexes it by atan2 hue. First-use initialisation
+ * is unsynchronised and must be serialised across threads. No heap
+ * allocation, I/O, diagnostics or ownership transfer.
+ *
+ * @param[in] u Finite u-prime chromaticity coordinate.
+ * @param[in] v Finite v-prime chromaticity coordinate.
+ * @return Selected chromaticity table index; no independent error status.
+ */
 static int oog_encode(double u, double v) /* encode out-of-gamut chroma */
 {
     static int oog_table[NANGLES];
@@ -997,13 +1720,17 @@ static int oog_encode(double u, double v) /* encode out-of-gamut chroma */
         double eps[NANGLES], ua, va, ang, epsa;
         int ui, vi, ustep;
         for (i = NANGLES; i--;)
+        {
             eps[i] = 2.;
+        }
         for (vi = UV_NVS; vi--;)
         {
             va = (double)UV_VSTART + ((double)vi + .5) * (double)UV_SQSIZ;
             ustep = uv_row[vi].nus - 1;
             if (vi == UV_NVS - 1 || vi == 0 || ustep <= 0)
+            {
                 ustep = 1;
+            }
             for (ui = uv_row[vi].nus - 1; ui >= 0; ui -= ustep)
             {
                 ua = (double)uv_row[vi].ustart +
@@ -1019,20 +1746,34 @@ static int oog_encode(double u, double v) /* encode out-of-gamut chroma */
             }
         }
         for (i = NANGLES; i--;) /* fill any holes */
+        {
             if (eps[i] > 1.5)
             {
                 int i1, i2;
                 for (i1 = 1; i1 < NANGLES / 2; i1++)
+                {
                     if (eps[(i + i1) % NANGLES] < 1.5)
+                    {
                         break;
+                    }
+                }
                 for (i2 = 1; i2 < NANGLES / 2; i2++)
+                {
                     if (eps[(i + NANGLES - i2) % NANGLES] < 1.5)
+                    {
                         break;
+                    }
+                }
                 if (i1 < i2)
+                {
                     oog_table[i] = oog_table[(i + i1) % NANGLES];
+                }
                 else
+                {
                     oog_table[i] = oog_table[(i + NANGLES - i2) % NANGLES];
+                }
             }
+        }
         initialized = 1;
     }
     i = (int)uv2ang(u, v); /* look up hue angle */
@@ -1057,18 +1798,26 @@ static
         v = V_NEU;
     }
 
-    if ((double)v < (double)UV_VSTART)
+    if (v < (double)UV_VSTART)
+    {
         return oog_encode(u, v);
+    }
     vi = (unsigned int)tiff_itrunc(
-        ((double)v - (double)UV_VSTART) * (1. / (double)UV_SQSIZ), em);
+        (v - (double)UV_VSTART) * (1. / (double)UV_SQSIZ), em);
     if (vi >= UV_NVS)
+    {
         return oog_encode(u, v);
-    if ((double)u < (double)uv_row[vi].ustart)
+    }
+    if (u < (double)uv_row[vi].ustart)
+    {
         return oog_encode(u, v);
-    ui = tiff_itrunc(
-        ((double)u - (double)uv_row[vi].ustart) * (1. / (double)UV_SQSIZ), em);
+    }
+    ui = tiff_itrunc((u - (double)uv_row[vi].ustart) * (1. / (double)UV_SQSIZ),
+                     em);
     if (ui >= uv_row[vi].nus)
+    {
         return oog_encode(u, v);
+    }
 
     return (uv_row[vi].ncum + ui);
 }
@@ -1083,7 +1832,9 @@ static
     unsigned int vi;
 
     if (c < 0 || c >= UV_NDIVS)
+    {
         return (-1);
+    }
     lower = 0; /* binary search */
     upper = UV_NVS;
     while (upper - lower > 1)
@@ -1091,9 +1842,13 @@ static
         vi = (lower + upper) >> 1;
         ui = c - uv_row[vi].ncum;
         if (ui > 0)
+        {
             lower = vi;
+        }
         else if (ui < 0)
+        {
             upper = vi;
+        }
         else
         {
             lower = vi;
@@ -1115,14 +1870,14 @@ static
     int Ce;
     double L, u, v, s, x, y;
     /* decode luminance */
-    L = LogL10toY(p >> 14 & 0x3ff);
+    L = LogL10toY((int)(p >> 14 & 0x3ff));
     if (L <= 0.)
     {
-        XYZ[0] = XYZ[1] = XYZ[2] = 0.;
+        XYZ[0] = XYZ[1] = XYZ[2] = 0.f;
         return;
     }
     /* decode color */
-    Ce = p & 0x3fff;
+    Ce = (int)(p & 0x3fff);
     if (uv_decode(&u, &v, Ce) < 0)
     {
         u = U_NEU;
@@ -1160,11 +1915,29 @@ static
     }
     Ce = uv_encode(u, v, em);
     if (Ce < 0) /* never happens */
+    {
         Ce = uv_encode(U_NEU, V_NEU, SGILOGENCODE_NODITHER);
+    }
     /* combine encodings */
     return (uint32_t)Le << 14 | (uint32_t)Ce;
 }
 
+/**
+ * @brief Convert staged LogLuv24 codes to native float XYZ triplets.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Decodes each code with
+ * LogLuv24toXYZ and stores three native floats per pixel; unaligned output
+ * is allowed. Invalid chromaticity indices decode as the neutral point.
+ * Touches no shared state. No allocation, I/O, diagnostics or status result.
+ *
+ * @param[in] sp Borrowed live codec state whose aligned translation storage
+ * holds n staged pixels; encode_meth is not used.
+ * @param[out] op Caller output of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void Luv24toXYZ(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     uint32_t *luv = (uint32_t *)sp->tbuf;
@@ -1181,6 +1954,24 @@ static void Luv24toXYZ(LogLuvState *sp, uint8_t *op, tmsize_t n)
     }
 }
 
+/**
+ * @brief Convert staged LogLuv24 codes to native signed Luv triplets.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Expands each code into
+ * three native int16_t values: L as 4 * Le' + 13314 from the 10-bit log
+ * luminance Le' alone (the chroma bits do not affect it), and u and v as u' and
+ * v' scaled by 2^15. Invalid chromaticity indices decode as the neutral point.
+ * Unaligned output is allowed. Touches no shared state. No allocation, I/O,
+ * diagnostics or status result.
+ *
+ * @param[in] sp Borrowed live codec state whose aligned translation storage
+ * holds n staged pixels; encode_meth is not used.
+ * @param[out] op Caller output of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void Luv24toLuv48(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     uint32_t *luv = (uint32_t *)sp->tbuf;
@@ -1192,8 +1983,8 @@ static void Luv24toLuv48(LogLuvState *sp, uint8_t *op, tmsize_t n)
         int16_t luv1;
         int16_t luv2;
 
-        luv0 = (int16_t)((*luv >> 12 & 0xffd) + 13314);
-        if (uv_decode(&u, &v, *luv & 0x3fff) < 0)
+        luv0 = (int16_t)((*luv >> 12 & 0xffc) + 13314);
+        if (uv_decode(&u, &v, (int)(*luv & 0x3fff)) < 0)
         {
             u = U_NEU;
             v = V_NEU;
@@ -1208,10 +1999,26 @@ static void Luv24toLuv48(LogLuvState *sp, uint8_t *op, tmsize_t n)
     }
 }
 
+/**
+ * @brief Convert staged LogLuv24 codes to clipped gamma-two RGB bytes.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Decodes each code with
+ * LogLuv24toXYZ and XYZtoRGB24, writing three bytes per pixel (CCIR-709
+ * primaries, gamma 2, clipped to 0..255). Touches no shared state. No
+ * allocation, I/O, diagnostics or status result.
+ *
+ * @param[in] sp Borrowed live codec state whose aligned translation storage
+ * holds n staged pixels; encode_meth is not used.
+ * @param[out] op Caller output of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void Luv24toRGB(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     uint32_t *luv = (uint32_t *)sp->tbuf;
-    uint8_t *rgb = (uint8_t *)op;
+    uint8_t *rgb = op;
 
     while (n-- > 0)
     {
@@ -1223,6 +2030,26 @@ static void Luv24toRGB(LogLuvState *sp, uint8_t *op, tmsize_t n)
     }
 }
 
+/**
+ * @brief Quantise native float XYZ triplets into LogLuv24 staging.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Encodes three native
+ * floats per pixel (unaligned input allowed) with LogLuv24fromXYZ. When
+ * encode_meth is SGILOGENCODE_RANDITHER, dithering advances the process-global,
+ * unsynchronised _TIFFRand state. With either method, out-of-gamut chromaticity
+ * may lazily initialise the process-global, unsynchronised oog_encode table.
+ * Serialise such calls across threads. No allocation, I/O, diagnostics or
+ * status result.
+ *
+ * @param[in,out] sp Borrowed live codec state whose aligned translation
+ * storage receives n staged pixels; encode_meth selects truncation or
+ * random dithering.
+ * @param[in] op Caller input of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void Luv24fromXYZ(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     uint32_t *luv = (uint32_t *)sp->tbuf;
@@ -1238,6 +2065,29 @@ static void Luv24fromXYZ(LogLuvState *sp, uint8_t *op, tmsize_t n)
     }
 }
 
+/**
+ * @brief Quantise native signed Luv triplets into LogLuv24 staging.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Encodes three native
+ * int16_t values per pixel (unaligned input allowed): L is mapped to the
+ * 10-bit Le' = (L - 13314) / 4, the inverse of Luv24toLuv48(), and clamped
+ * to 0..1023 (so L below 13314 encodes as 0), and u, v (scaled by 2^15) are
+ * encoded with uv_encode. When
+ * encode_meth is SGILOGENCODE_RANDITHER, dithering advances the process-global,
+ * unsynchronised _TIFFRand state. With either method, out-of-gamut chromaticity
+ * may lazily initialise the process-global, unsynchronised oog_encode table.
+ * Serialise such calls across threads. No allocation, I/O, diagnostics or
+ * status result.
+ *
+ * @param[in,out] sp Borrowed live codec state whose aligned translation
+ * storage receives n staged pixels; encode_meth selects truncation or
+ * random dithering.
+ * @param[in] op Caller input of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void Luv24fromLuv48(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     uint32_t *luv = (uint32_t *)sp->tbuf;
@@ -1249,19 +2099,40 @@ static void Luv24fromLuv48(LogLuvState *sp, uint8_t *op, tmsize_t n)
         int16_t luv1 = LogLuvLoad16NativeUnaligned(op + sizeof(int16_t));
         int16_t luv2 = LogLuvLoad16NativeUnaligned(op + 2 * sizeof(int16_t));
 
-        if (luv0 <= 0)
+        /*
+         * Le' = (L16 - 13314) / 4, the inverse of Luv24toLuv48() and of the
+         * 4 * Le' + 13314 conversion documented at the top of this file.
+         * Luminances below the 10-bit range clamp to 0 rather than letting
+         * a negative Le' wrap in the 10-bit field.
+         */
+        if (luv0 <= 13314)
+        {
             Le = 0;
-        else if (luv0 >= (1 << 12) + 3314)
+        }
+        else if (luv0 >= (1 << 12) + 13314)
+        {
             Le = (1 << 10) - 1;
+        }
         else if (sp->encode_meth == SGILOGENCODE_NODITHER)
-            Le = (luv0 - 3314) >> 2;
+        {
+            Le = (luv0 - 13314) >> 2;
+        }
         else
-            Le = tiff_itrunc(.25 * (luv0 - 3314.), sp->encode_meth);
+        {
+            Le = tiff_itrunc(.25 * (luv0 - 13314.), sp->encode_meth);
+            /* Dithering can round the top of the range up to 1 << 10. */
+            if (Le > (1 << 10) - 1)
+            {
+                Le = (1 << 10) - 1;
+            }
+        }
 
         Ce = uv_encode((luv1 + .5) / (1 << 15), (luv2 + .5) / (1 << 15),
                        sp->encode_meth);
         if (Ce < 0) /* never happens */
+        {
             Ce = uv_encode(U_NEU, V_NEU, SGILOGENCODE_NODITHER);
+        }
         *luv++ = (uint32_t)Le << 14 | (uint32_t)Ce;
         op += 3 * sizeof(int16_t);
     }
@@ -1277,7 +2148,7 @@ static
     L = LogL16toY((int)p >> 16);
     if (L <= 0.)
     {
-        XYZ[0] = XYZ[1] = XYZ[2] = 0.;
+        XYZ[0] = XYZ[1] = XYZ[2] = 0.f;
         return;
     }
     /* decode color */
@@ -1314,21 +2185,49 @@ static
         v = 9. * (double)XYZ[1] / s;
     }
     if (u <= 0.)
+    {
         ue = 0;
+    }
     else
+    {
         ue = (unsigned int)tiff_itrunc(UVSCALE * u, em);
+    }
     if (ue > 255)
+    {
         ue = 255;
+    }
     if (v <= 0.)
+    {
         ve = 0;
+    }
     else
+    {
         ve = (unsigned int)tiff_itrunc(UVSCALE * v, em);
+    }
     if (ve > 255)
+    {
         ve = 255;
+    }
     /* combine encodings */
     return (Le << 16 | ue << 8 | ve);
 }
 
+/**
+ * @brief Convert staged LogLuv32 codes to native float XYZ triplets.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Decodes each code with
+ * LogLuv32toXYZ and stores three native floats per pixel; unaligned output
+ * is allowed. Touches no shared state. No allocation, I/O, diagnostics or
+ * status result.
+ *
+ * @param[in] sp Borrowed live codec state whose aligned translation storage
+ * holds n staged pixels; encode_meth is not used.
+ * @param[out] op Caller output of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void Luv32toXYZ(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     uint32_t *luv = (uint32_t *)sp->tbuf;
@@ -1344,6 +2243,23 @@ static void Luv32toXYZ(LogLuvState *sp, uint8_t *op, tmsize_t n)
     }
 }
 
+/**
+ * @brief Convert staged LogLuv32 codes to native signed Luv triplets.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Splits each code into
+ * three native int16_t values: L copied from the upper 16 bits, and u and v
+ * rescaled from the 8-bit fields to u' and v' times 2^15. Unaligned output
+ * is allowed. Touches no shared state. No allocation, I/O, diagnostics or
+ * status result.
+ *
+ * @param[in] sp Borrowed live codec state whose aligned translation storage
+ * holds n staged pixels; encode_meth is not used.
+ * @param[out] op Caller output of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void Luv32toLuv48(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     uint32_t *luv = (uint32_t *)sp->tbuf;
@@ -1367,10 +2283,26 @@ static void Luv32toLuv48(LogLuvState *sp, uint8_t *op, tmsize_t n)
     }
 }
 
+/**
+ * @brief Convert staged LogLuv32 codes to clipped gamma-two RGB bytes.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Decodes each code with
+ * LogLuv32toXYZ and XYZtoRGB24, writing three bytes per pixel (CCIR-709
+ * primaries, gamma 2, clipped to 0..255). Touches no shared state. No
+ * allocation, I/O, diagnostics or status result.
+ *
+ * @param[in] sp Borrowed live codec state whose aligned translation storage
+ * holds n staged pixels; encode_meth is not used.
+ * @param[out] op Caller output of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void Luv32toRGB(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     uint32_t *luv = (uint32_t *)sp->tbuf;
-    uint8_t *rgb = (uint8_t *)op;
+    uint8_t *rgb = op;
 
     while (n-- > 0)
     {
@@ -1382,6 +2314,25 @@ static void Luv32toRGB(LogLuvState *sp, uint8_t *op, tmsize_t n)
     }
 }
 
+/**
+ * @brief Quantise native float XYZ triplets into LogLuv32 staging.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Encodes three native
+ * floats per pixel (unaligned input allowed) with LogLuv32fromXYZ; u and v
+ * are clipped to 0..255. When encode_meth is SGILOGENCODE_RANDITHER,
+ * dithering advances the process-global, unsynchronised _TIFFRand state;
+ * serialise such calls across threads. No allocation, I/O, diagnostics or
+ * status result.
+ *
+ * @param[in,out] sp Borrowed live codec state whose aligned translation
+ * storage receives n staged pixels; encode_meth selects truncation or
+ * random dithering.
+ * @param[in] op Caller input of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void Luv32fromXYZ(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     uint32_t *luv = (uint32_t *)sp->tbuf;
@@ -1397,10 +2348,36 @@ static void Luv32fromXYZ(LogLuvState *sp, uint8_t *op, tmsize_t n)
     }
 }
 
+/**
+ * @brief Quantise native signed Luv triplets into LogLuv32 staging.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires n complete pixels of aligned codec staging and disjoint caller
+ * storage for n pixels in the selected native format. Packs three native
+ * int16_t values per pixel (unaligned input allowed): L is stored unchanged
+ * in the upper 16 bits and u, v are rescaled by UVSCALE/2^15 and masked (not
+ * clipped) to 8 bits. With SGILOGENCODE_NODITHER this uses integer
+ * arithmetic; otherwise each component is dithered through the
+ * process-global, unsynchronised _TIFFRand state, so serialise such calls
+ * across threads. No allocation, I/O, diagnostics or status result.
+ *
+ * @param[in,out] sp Borrowed live codec state whose aligned translation
+ * storage receives n staged pixels; encode_meth selects truncation or
+ * random dithering.
+ * @param[in] op Caller input of n pixels in the selected native format.
+ * @param[in] n Nonnegative pixel count, not bytes, within translation
+ * capacity.
+ */
 static void Luv32fromLuv48(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     uint32_t *luv = (uint32_t *)sp->tbuf;
 
+    /*
+     * Scale u and v in signed arithmetic, which cannot overflow, and mask
+     * them to 8 bits after the conversion to unsigned.  A negative value,
+     * which no valid colour has, then gives the same bits without unsigned
+     * wrap-around.
+     */
     if (sp->encode_meth == SGILOGENCODE_NODITHER)
     {
         while (n-- > 0)
@@ -1409,9 +2386,10 @@ static void Luv32fromLuv48(LogLuvState *sp, uint8_t *op, tmsize_t n)
             int16_t luv1 = LogLuvLoad16NativeUnaligned(op + sizeof(int16_t));
             int16_t luv2 =
                 LogLuvLoad16NativeUnaligned(op + 2 * sizeof(int16_t));
-            *luv++ = (uint32_t)luv0 << 16 |
-                     ((uint32_t)luv1 * (uint32_t)(UVSCALE + .5) >> 7 & 0xff00) |
-                     ((uint32_t)luv2 * (uint32_t)(UVSCALE + .5) >> 15 & 0xff);
+            *luv++ =
+                (uint32_t)(uint16_t)luv0 << 16 |
+                ((uint32_t)(luv1 * (int32_t)(UVSCALE + .5)) >> 7 & 0xff00) |
+                ((uint32_t)(luv2 * (int32_t)(UVSCALE + .5)) >> 15 & 0xff);
             op += 3 * sizeof(int16_t);
         }
         return;
@@ -1421,11 +2399,11 @@ static void Luv32fromLuv48(LogLuvState *sp, uint8_t *op, tmsize_t n)
         int16_t luv0 = LogLuvLoad16NativeUnaligned(op);
         int16_t luv1 = LogLuvLoad16NativeUnaligned(op + sizeof(int16_t));
         int16_t luv2 = LogLuvLoad16NativeUnaligned(op + 2 * sizeof(int16_t));
-        *luv++ = (uint32_t)luv0 << 16 |
+        *luv++ = (uint32_t)(uint16_t)luv0 << 16 |
                  ((uint32_t)tiff_itrunc(luv1 * (UVSCALE / (1 << 15)),
-                                        sp->encode_meth)
-                      << 8 &
-                  0xff00) |
+                                        sp->encode_meth) &
+                  0xff)
+                     << 8 |
                  ((uint32_t)tiff_itrunc(luv2 * (UVSCALE / (1 << 15)),
                                         sp->encode_meth) &
                   0xff);
@@ -1433,6 +2411,20 @@ static void Luv32fromLuv48(LogLuvState *sp, uint8_t *op, tmsize_t n)
     }
 }
 
+/**
+ * @brief Perform no SGILog pixel translation.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Ignores all arguments without touching buffers or state. Installed as the
+ * default tfunc by TIFFInitSGILog; decode/encode setup replaces it with a
+ * converter for any user format other than the native ones
+ * (SGILOGDATAFMT_16BIT for LogL, SGILOGDATAFMT_RAW for LogLuv), which the
+ * coders copy directly. No status result.
+ *
+ * @param[in] sp Unused codec state.
+ * @param[in] op Unused caller pixel bytes.
+ * @param[in] n Unused pixel count.
+ */
 static void _logLuvNop(LogLuvState *sp, uint8_t *op, tmsize_t n)
 {
     (void)sp;
@@ -1440,6 +2432,17 @@ static void _logLuvNop(LogLuvState *sp, uint8_t *op, tmsize_t n)
     (void)n;
 }
 
+/**
+ * @brief Infer grayscale SGILog input format from directory fields.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Recognises one-sample native float32, sixteen-bit encoded luminance and
+ * byte grayscale under the supported sample formats. Pure directory read
+ * with no allocation, I/O, diagnostics, mutation or ownership transfer.
+ *
+ * @param[in] td Borrowed directory metadata.
+ * @return SGILOGDATAFMT value or UNKNOWN for an unsupported combination.
+ */
 static int LogL16GuessDataFmt(TIFFDirectory *td)
 {
 #define PACK(s, b, f) (((b) << 6) | ((s) << 3) | (f))
@@ -1462,11 +2465,42 @@ static int LogL16GuessDataFmt(TIFFDirectory *td)
     return (SGILOGDATAFMT_UNKNOWN);
 }
 
-static tmsize_t multiply_ms(tmsize_t m1, tmsize_t m2)
+/**
+ * @brief Multiply translation-buffer extents with signed-size checking.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Delegates to _TIFFMultiplySSize with the calling handle and label, so an
+ * overflow is reported through the per-handle error handler instead of
+ * returning a bare zero. No allocation, I/O, state or ownership effects.
+ *
+ * @param[in] tif Open TIFF handle used to report an overflow.
+ * @param[in] module Name of the calling function, used as the message label.
+ * @param[in] m1 Nonnegative first buffer extent.
+ * @param[in] m2 Nonnegative second buffer extent.
+ * @return Positive product, or zero for zero/rejected/overflowed operands.
+ */
+static tmsize_t multiply_ms(TIFF *tif, const char *module, tmsize_t m1,
+                            tmsize_t m2)
 {
-    return _TIFFMultiplySSize(NULL, m1, m2, NULL);
+    return _TIFFMultiplySSize(tif, m1, m2, module);
 }
 
+/**
+ * @brief Validate grayscale SGILog format and allocate translation pixels.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires PHOTOMETRIC_LOGL and fresh/released translation storage.
+ * Validates one sample, infers format if needed, sets pixel_size and
+ * chooses tile or bounded-strip pixel capacity. Checked multiplication
+ * guards allocation extent and reports an overflow once; Ext allocation becomes
+ * codec-owned. Failure diagnoses after cached state can change. Repeated
+ * success can overwrite an unreleased tbuf. No payload I/O or caller ownership
+ * transfer.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle operations.
+ * @return One after allocation, zero on format/geometry/allocation failure.
+ */
 static int LogL16InitState(TIFF *tif)
 {
     static const char module[] = "LogL16InitState";
@@ -1486,7 +2520,9 @@ static int LogL16InitState(TIFF *tif)
 
     /* for some reason, we can't do this in TIFFInitLogL16 */
     if (sp->user_datafmt == SGILOGDATAFMT_UNKNOWN)
+    {
         sp->user_datafmt = LogL16GuessDataFmt(td);
+    }
     switch (sp->user_datafmt)
     {
         case SGILOGDATAFMT_FLOAT:
@@ -1504,14 +2540,31 @@ static int LogL16InitState(TIFF *tif)
             return (0);
     }
     if (isTiled(tif))
-        sp->tbuflen = multiply_ms(td->td_tilewidth, td->td_tilelength);
+    {
+        sp->tbuflen =
+            multiply_ms(tif, module, td->td_tilewidth, td->td_tilelength);
+    }
     else if (td->td_rowsperstrip < td->td_imagelength)
-        sp->tbuflen = multiply_ms(td->td_imagewidth, td->td_rowsperstrip);
+    {
+        sp->tbuflen =
+            multiply_ms(tif, module, td->td_imagewidth, td->td_rowsperstrip);
+    }
     else
-        sp->tbuflen = multiply_ms(td->td_imagewidth, td->td_imagelength);
-    if (multiply_ms(sp->tbuflen, sizeof(int16_t)) == 0 ||
-        (sp->tbuf = (uint8_t *)_TIFFmallocExt(
-             tif, (tmsize_t)((size_t)sp->tbuflen * sizeof(int16_t)))) == NULL)
+    {
+        sp->tbuflen =
+            multiply_ms(tif, module, td->td_imagewidth, td->td_imagelength);
+    }
+    if (sp->tbuflen == 0)
+    {
+        return (0); /* already reported by multiply_ms() */
+    }
+    _TIFFfreeExt(tif, sp->tbuf);
+    sp->tbuf = NULL;
+    if (multiply_ms(tif, module, sp->tbuflen, (tmsize_t)sizeof(int16_t)) != 0)
+    {
+        sp->tbuf = _TIFFmallocExt(tif, sp->tbuflen * (tmsize_t)sizeof(int16_t));
+    }
+    if (sp->tbuf == NULL)
     {
         TIFFErrorExtR(tif, module, "No space for SGILog translation buffer");
         return (0);
@@ -1519,6 +2572,18 @@ static int LogL16InitState(TIFF *tif)
     return (1);
 }
 
+/**
+ * @brief Infer colour SGILog input format from directory fields.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Recognises float XYZ, sixteen-bit Luv triples, byte RGB or one-sample
+ * packed raw words, checking the relevant sample-count combinations. Pure
+ * directory read with no allocation, I/O, diagnostics, mutation or
+ * ownership transfer.
+ *
+ * @param[in] td Borrowed directory metadata.
+ * @return SGILOGDATAFMT value or UNKNOWN for an unsupported combination.
+ */
 static int LogLuvGuessDataFmt(TIFFDirectory *td)
 {
     int guess;
@@ -1559,11 +2624,15 @@ static int LogLuvGuessDataFmt(TIFFDirectory *td)
     {
         case 1:
             if (guess != SGILOGDATAFMT_RAW)
+            {
                 guess = SGILOGDATAFMT_UNKNOWN;
+            }
             break;
         case 3:
             if (guess == SGILOGDATAFMT_RAW)
+            {
                 guess = SGILOGDATAFMT_UNKNOWN;
+            }
             break;
         default:
             guess = SGILOGDATAFMT_UNKNOWN;
@@ -1572,6 +2641,23 @@ static int LogLuvGuessDataFmt(TIFFDirectory *td)
     return (guess);
 }
 
+/**
+ * @brief Validate contiguous LogLuv format and allocate packed translation
+ * pixels.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Requires PHOTOMETRIC_LOGLUV, contiguous layout and fresh/released
+ * translation storage. Infers supported XYZ/Luv48/raw/RGB format, caches
+ * pixel bytes and allocates checked tile/bounded-strip uint32_t staging; an
+ * extent overflow is reported once. Failure diagnoses after state can change;
+ * repeated setup can overwrite unreleased storage. No payload I/O or caller
+ * ownership transfer.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle operations.
+ * @return One after allocation, zero on layout/format/geometry/allocation
+ * failure.
+ */
 static int LogLuvInitState(TIFF *tif)
 {
     static const char module[] = "LogLuvInitState";
@@ -1589,7 +2675,9 @@ static int LogLuvInitState(TIFF *tif)
         return (0);
     }
     if (sp->user_datafmt == SGILOGDATAFMT_UNKNOWN)
+    {
         sp->user_datafmt = LogLuvGuessDataFmt(td);
+    }
     switch (sp->user_datafmt)
     {
         case SGILOGDATAFMT_FLOAT:
@@ -1611,14 +2699,32 @@ static int LogLuvInitState(TIFF *tif)
             return (0);
     }
     if (isTiled(tif))
-        sp->tbuflen = multiply_ms(td->td_tilewidth, td->td_tilelength);
+    {
+        sp->tbuflen =
+            multiply_ms(tif, module, td->td_tilewidth, td->td_tilelength);
+    }
     else if (td->td_rowsperstrip < td->td_imagelength)
-        sp->tbuflen = multiply_ms(td->td_imagewidth, td->td_rowsperstrip);
+    {
+        sp->tbuflen =
+            multiply_ms(tif, module, td->td_imagewidth, td->td_rowsperstrip);
+    }
     else
-        sp->tbuflen = multiply_ms(td->td_imagewidth, td->td_imagelength);
-    if (multiply_ms(sp->tbuflen, sizeof(uint32_t)) == 0 ||
-        (sp->tbuf = (uint8_t *)_TIFFmallocExt(
-             tif, (tmsize_t)((size_t)sp->tbuflen * sizeof(uint32_t)))) == NULL)
+    {
+        sp->tbuflen =
+            multiply_ms(tif, module, td->td_imagewidth, td->td_imagelength);
+    }
+    if (sp->tbuflen == 0)
+    {
+        return (0); /* already reported by multiply_ms() */
+    }
+    _TIFFfreeExt(tif, sp->tbuf);
+    sp->tbuf = NULL;
+    if (multiply_ms(tif, module, sp->tbuflen, (tmsize_t)sizeof(uint32_t)) != 0)
+    {
+        sp->tbuf =
+            _TIFFmallocExt(tif, sp->tbuflen * (tmsize_t)sizeof(uint32_t));
+    }
+    if (sp->tbuf == NULL)
     {
         TIFFErrorExtR(tif, module, "No space for SGILog translation buffer");
         return (0);
@@ -1626,12 +2732,38 @@ static int LogLuvInitState(TIFF *tif)
     return (1);
 }
 
+/**
+ * @brief Accept SGILog tag fixup without changes.
+ * @ingroup libtiff_private_sgilog
+ *
+ * No allocation, I/O, diagnostics, state or ownership effects.
+ *
+ * @param[in] tif Unused SGILog handle.
+ * @return One unconditionally.
+ */
 static int LogLuvFixupTags(TIFF *tif)
 {
     (void)tif;
     return (1);
 }
 
+/**
+ * @brief Select SGILog row decoding and application-format conversion.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Disables ordinary postdecode swapping, validates LogL/LogLuv photometric
+ * and allocates translation state through its initialiser. Selects 16-bit
+ * luminance, 24-bit raw-packed or 32-bit byte-plane row decoding and the
+ * appropriate conversion callback. Raw/encoded-luminance paths use explicit
+ * copies; some converter slots remain no-op. Failure can retain allocations
+ * and changed methods/postdecode for cleanup. No pixel I/O or caller
+ * ownership transfer.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle operations.
+ * @return One after selection, zero on unsupported photometric or state
+ * setup failure.
+ */
 static int LogLuvSetupDecode(TIFF *tif)
 {
     static const char module[] = "LogLuvSetupDecode";
@@ -1643,7 +2775,9 @@ static int LogLuvSetupDecode(TIFF *tif)
     {
         case PHOTOMETRIC_LOGLUV:
             if (!LogLuvInitState(tif))
+            {
                 break;
+            }
             if (td->td_compression == COMPRESSION_SGILOG24)
             {
                 tif->tif_decoderow = LogLuvDecode24;
@@ -1683,7 +2817,9 @@ static int LogLuvSetupDecode(TIFF *tif)
             return (1);
         case PHOTOMETRIC_LOGL:
             if (!LogL16InitState(tif))
+            {
                 break;
+            }
             tif->tif_decoderow = LogL16Decode;
             switch (sp->user_datafmt)
             {
@@ -1707,17 +2843,40 @@ static int LogLuvSetupDecode(TIFF *tif)
     return (0);
 }
 
+/**
+ * @brief Select SGILog row encoding and input conversion.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Initialises LogL/LogLuv translation storage, chooses 16/24/32-bit row
+ * coding and supported float/encoded/raw input conversion, then marks
+ * encoder_state. Byte display input is not encodable here. Disables the
+ * pre-encode byte swab (the write path's tif_postdecode), because the
+ * application's buffers are in native byte order and the SGILog codestream
+ * is byte-order independent; this also leaves the caller's buffer
+ * unmodified. Failure can retain allocation/method changes; diagnoses
+ * unsupported format/photometric. No pixel I/O or caller ownership
+ * transfer.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle operations.
+ * @return One after selection, zero on unsupported input or state setup
+ * failure.
+ */
 static int LogLuvSetupEncode(TIFF *tif)
 {
     static const char module[] = "LogLuvSetupEncode";
     LogLuvState *sp = EncoderState(tif);
     TIFFDirectory *td = &tif->tif_dir;
 
+    /* User data is native-endian: override the pre-encode byte swabbing. */
+    tif->tif_postdecode = _TIFFNoPostDecode;
     switch (td->td_photometric)
     {
         case PHOTOMETRIC_LOGLUV:
             if (!LogLuvInitState(tif))
+            {
                 return (0);
+            }
             if (td->td_compression == COMPRESSION_SGILOG24)
             {
                 tif->tif_encoderow = LogLuvEncode24;
@@ -1755,7 +2914,9 @@ static int LogLuvSetupEncode(TIFF *tif)
             break;
         case PHOTOMETRIC_LOGL:
             if (!LogL16InitState(tif))
+            {
                 return (0);
+            }
             tif->tif_encoderow = LogL16Encode;
             switch (sp->user_datafmt)
             {
@@ -1784,6 +2945,24 @@ notsupported:
     return (0);
 }
 
+/**
+ * @brief Normalise encoded SGILog directory sample metadata before writing.
+ * @ingroup libtiff_private_sgilog
+ *
+ * If encoder_state is set, directly changes SamplesPerPixel to one for LogL
+ * or three for LogLuv, BitsPerSample to sixteen and SampleFormat to signed.
+ * This affects advertised directory representation regardless of user
+ * format. When SamplesPerPixel or BitsPerSample actually changes, first
+ * frees and unsets ColorMap, TransferFunction (clearing their recorded
+ * lengths), SMinSampleValue and SMaxSampleValue, whose sizes depend on those
+ * values, so the directory writer cannot read past them. Direct assignment
+ * bypasses the TIFFSetField() checks that would refuse these changes once
+ * writing has begun. Does not free state, flush payload, close the handle or
+ * return status; no ownership transfer.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle operations.
+ */
 static void LogLuvClose(TIFF *tif)
 {
     LogLuvState *sp = (LogLuvState *)tif->tif_data;
@@ -1800,15 +2979,56 @@ static void LogLuvClose(TIFF *tif)
      */
     if (sp->encoder_state)
     {
-        /* See PixarLogClose. Might avoid issues with tags whose size depends
-         * on those below, but not completely sure this is enough. */
-        td->td_samplesperpixel =
-            (td->td_photometric == PHOTOMETRIC_LOGL) ? 1 : 3;
-        td->td_bitspersample = 16;
+        uint16_t new_spp =
+            (uint16_t)((td->td_photometric == PHOTOMETRIC_LOGL) ? 1 : 3);
+        uint16_t new_bps = 16;
+
+        /* Invalidate tags whose allocation size depends on BitsPerSample
+         * or SamplesPerPixel before we change those values.  We must use
+         * direct assignment here (not TIFFSetField) because
+         * OkToChangeTag() rightfully blocks BPS/SPP changes after
+         * TIFF_BEENWRITING is set.  See PixarLogClose / bugzilla 2604 for
+         * the same class of issue. */
+        if (new_bps != td->td_bitspersample ||
+            new_spp != td->td_samplesperpixel)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                _TIFFfreeExt(tif, td->td_colormap[i]);
+                td->td_colormap[i] = NULL;
+                _TIFFfreeExt(tif, td->td_transferfunction[i]);
+                td->td_transferfunction[i] = NULL;
+            }
+            td->td_colormap_count = 0;
+            td->td_colormap_alloc = 0;
+            td->td_transferfunction_count = 0;
+            TIFFClrFieldBit(tif, FIELD_COLORMAP);
+            TIFFClrFieldBit(tif, FIELD_TRANSFERFUNCTION);
+            _TIFFfreeExt(tif, td->td_sminsamplevalue);
+            td->td_sminsamplevalue = NULL;
+            TIFFClrFieldBit(tif, FIELD_SMINSAMPLEVALUE);
+            _TIFFfreeExt(tif, td->td_smaxsamplevalue);
+            td->td_smaxsamplevalue = NULL;
+            TIFFClrFieldBit(tif, FIELD_SMAXSAMPLEVALUE);
+        }
+        td->td_samplesperpixel = new_spp;
+        td->td_bitspersample = new_bps;
         td->td_sampleformat = SAMPLEFORMAT_INT;
     }
 }
 
+/**
+ * @brief Restore SGILog tag methods and release translation/codec state.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Frees owned tbuf and outer Ext allocation, clears tif_data, restores
+ * saved tag hooks and installs default compression methods. Invalidates
+ * codec-owned views. Does not normalise metadata, finish/flush payload,
+ * close the handle or return status.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle operations.
+ */
 static void LogLuvCleanup(TIFF *tif)
 {
     LogLuvState *sp = (LogLuvState *)tif->tif_data;
@@ -1819,30 +3039,60 @@ static void LogLuvCleanup(TIFF *tif)
     tif->tif_tagmethods.vsetfield = sp->vsetparent;
 
     if (sp->tbuf)
+    {
         _TIFFfreeExt(tif, sp->tbuf);
+    }
     _TIFFfreeExt(tif, sp);
     tif->tif_data = NULL;
 
     _TIFFSetDefaultCompressionState(tif);
 }
 
+/**
+ * @brief Set SGILog user format or dithering and update representation
+ * metadata.
+ * @ingroup libtiff_private_sgilog
+ *
+ * SGILOGDATAFMT consumes int and validates it before storing; an unknown
+ * value is rejected and leaves the stored format unchanged. Supported values
+ * change depth/sample format through nested TIFFSetField calls, with RAW
+ * additionally setting SamplesPerPixel one. The format is stored only after
+ * every nested call succeeds, so the first nested failure returns zero with
+ * the previous format still stored, although earlier nested metadata changes
+ * remain. Recalculates tile/scanline caches. SGILOGENCODE consumes int and
+ * stores it only if it is NODITHER or RANDITHER. Other tags delegate. No
+ * ownership transfer.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle operations.
+ * @param[in] tag Codec pseudo-tag or delegated identifier.
+ * @param[in,out] ap Live tag-specific va_list, consumed synchronously
+ * without retention.
+ * @return One on supported pseudo-tag handling, zero on explicit validation
+ * rejection, otherwise parent setter status.
+ */
 static int LogLuvVSetField(TIFF *tif, uint32_t tag, va_list ap)
 {
     static const char module[] = "LogLuvVSetField";
     LogLuvState *sp = DecoderState(tif);
-    int bps, fmt;
+    int bps, fmt, datafmt, old_datafmt, encode_meth;
 
     switch (tag)
     {
         case TIFFTAG_SGILOGDATAFMT:
-            sp->user_datafmt = (int)va_arg(ap, int);
+            old_datafmt = sp->user_datafmt;
+            datafmt = (int)va_arg(ap, int);
             /*
              * Tweak the TIFF header so that the rest of libtiff knows what
              * size of data will be passed between app and library, and
              * assume that the app knows what it is doing and is not
              * confused by these header manipulations...
+             *
+             * The new format is stored only once it has been validated and
+             * every nested TIFFSetField() call has succeeded, so that a
+             * rejected call leaves the previous format in place.
              */
-            switch (sp->user_datafmt)
+            switch (datafmt)
             {
                 case SGILOGDATAFMT_FLOAT:
                     bps = 32;
@@ -1855,7 +3105,10 @@ static int LogLuvVSetField(TIFF *tif, uint32_t tag, va_list ap)
                 case SGILOGDATAFMT_RAW:
                     bps = 32;
                     fmt = SAMPLEFORMAT_UINT;
-                    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 1);
+                    if (!TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 1))
+                    {
+                        return (0);
+                    }
                     break;
                 case SGILOGDATAFMT_8BIT:
                     bps = 8;
@@ -1863,36 +3116,86 @@ static int LogLuvVSetField(TIFF *tif, uint32_t tag, va_list ap)
                     break;
                 default:
                     TIFFErrorExtR(
-                        tif, tif->tif_name,
-                        "Unknown data format %d for LogLuv compression",
-                        sp->user_datafmt);
+                        tif, module,
+                        "%s: Unknown data format %d for LogLuv compression",
+                        tif->tif_name, datafmt);
                     return (0);
             }
-            TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, bps);
-            TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, fmt);
+            /* Undo the samples/pixel change made for SGILOGDATAFMT_RAW. */
+            if (old_datafmt == SGILOGDATAFMT_RAW &&
+                datafmt != SGILOGDATAFMT_RAW &&
+                tif->tif_dir.td_photometric == PHOTOMETRIC_LOGLUV)
+            {
+                if (!TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 3))
+                {
+                    return (0);
+                }
+            }
+
+            if (!TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, bps))
+            {
+                return (0);
+            }
+            if (!TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, fmt))
+            {
+                return (0);
+            }
+            sp->user_datafmt = datafmt;
             /*
              * Must recalculate sizes should bits/sample change.
              */
             tif->tif_dir.td_tilesize =
                 isTiled(tif) ? TIFFTileSize(tif) : (tmsize_t)-1;
             tif->tif_dir.td_scanlinesize = TIFFScanlineSize(tif);
+            /*
+             * pixel_size, tfunc and tbuf belong to the old data format.
+             * Redo the decoder setup before the next row is decoded.
+             * If that fails, drop the setup and invalidate the current
+             * strip and tile so the next read retries setup instead of
+             * using the half-updated state.
+             */
+            if (sp->user_datafmt != old_datafmt &&
+                (tif->tif_flags & TIFF_CODERSETUP) && !LogLuvSetupDecode(tif))
+            {
+                tif->tif_flags &= ~TIFF_CODERSETUP;
+                tif->tif_dir.td_curstrip = NOSTRIP;
+                tif->tif_dir.td_curtile = NOTILE;
+                return (0);
+            }
             return (1);
         case TIFFTAG_SGILOGENCODE:
-            sp->encode_meth = (int)va_arg(ap, int);
-            if (sp->encode_meth != SGILOGENCODE_NODITHER &&
-                sp->encode_meth != SGILOGENCODE_RANDITHER)
+            encode_meth = (int)va_arg(ap, int);
+            if (encode_meth != SGILOGENCODE_NODITHER &&
+                encode_meth != SGILOGENCODE_RANDITHER)
             {
                 TIFFErrorExtR(tif, module,
                               "Unknown encoding %d for LogLuv compression",
-                              sp->encode_meth);
+                              encode_meth);
                 return (0);
             }
+            sp->encode_meth = encode_meth;
             return (1);
         default:
             return (*sp->vsetparent)(tif, tag, ap);
     }
 }
 
+/**
+ * @brief Retrieve SGILog user format or delegate another tag query.
+ * @ingroup libtiff_private_sgilog
+ *
+ * SGILOGDATAFMT consumes non-NULL int* and writes the cached format.
+ * SGILOGENCODE is not handled here and follows the parent getter contract,
+ * which can reject it. No output allocation or ownership transfer for the
+ * format.
+ *
+ * @param[in,out] tif Non-NULL live SGILog handle with valid current
+ * geometry/state; serialise handle operations.
+ * @param[in] tag Codec pseudo-tag or delegated identifier.
+ * @param[in,out] ap Live tag-specific va_list, consumed synchronously
+ * without retention.
+ * @return One for format retrieval, otherwise parent getter status.
+ */
 static int LogLuvVGetField(TIFF *tif, uint32_t tag, va_list ap)
 {
     LogLuvState *sp = (LogLuvState *)tif->tif_data;
@@ -1907,6 +3210,13 @@ static int LogLuvVGetField(TIFF *tif, uint32_t tag, va_list ap)
     }
 }
 
+/**
+ * @brief Define SGILog user format and encoding-method pseudo-tags.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Immutable library-lifetime metadata merged into a handle; no caller
+ * ownership transfer.
+ */
 static const TIFFField LogLuvFields[] = {
     {TIFFTAG_SGILOGDATAFMT, 0, 0, TIFF_SHORT, 0, TIFF_SETGET_INT, FIELD_PSEUDO,
      TRUE, FALSE, "SGILogDataFmt", NULL},
@@ -1932,9 +3242,11 @@ int TIFFInitSGILog(TIFF *tif, int scheme)
     /*
      * Allocate state block so tag methods have storage to record values.
      */
-    tif->tif_data = (uint8_t *)_TIFFmallocExt(tif, sizeof(LogLuvState));
+    tif->tif_data = _TIFFmallocExt(tif, sizeof(LogLuvState));
     if (tif->tif_data == NULL)
+    {
         goto bad;
+    }
     sp = (LogLuvState *)tif->tif_data;
     _TIFFmemset((void *)sp, 0, sizeof(*sp));
     sp->user_datafmt = SGILOGDATAFMT_UNKNOWN;
@@ -1972,3 +3284,138 @@ bad:
     return (0);
 }
 #endif /* LOGLUV_SUPPORT */
+
+/**
+ * @def DecoderState(tif)
+ * @brief Borrow handle-owned SGILog decode state.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Expands to a cast of tif->tif_data to LogLuvState *, evaluating tif once.
+ * The state is not checked; it is valid only after TIFFInitSGILog.
+ *
+ * @param[in] tif TIFF handle whose codec state is borrowed.
+ */
+
+/**
+ * @def EncoderState(tif)
+ * @brief Borrow handle-owned SGILog encode state.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Expands to a cast of tif->tif_data to LogLuvState *, evaluating tif once.
+ * The state is not checked; it is valid only after TIFFInitSGILog.
+ *
+ * @param[in] tif TIFF handle whose codec state is borrowed.
+ */
+
+/**
+ * @def SGILOGDATAFMT_UNKNOWN
+ * @brief Mark a user representation not yet inferred.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Value -1 in LogLuvState::user_datafmt. Set by TIFFInitSGILog and
+ * returned by the format guessers; setup then infers the format from the
+ * directory and fails if none matches.
+ */
+
+/**
+ * @def MINRUN
+ * @brief Choose four pixels as the minimum byte-plane run.
+ * @ingroup libtiff_private_sgilog
+ *
+ * The run-length encoders emit a run code only for at least MINRUN (4)
+ * equal bytes in a byte plane; shorter repeats are written as literals.
+ */
+
+/**
+ * @def U_NEU
+ * @brief Select neutral u-prime chromaticity.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Value 4/19 (0.210526316), the CIE 1976 u' of the equal-energy white
+ * point. Substituted for chromaticity of zero-luminance or invalid input.
+ * Defined here only if UVSCALE is not already defined by tiffio.h.
+ */
+
+/**
+ * @def V_NEU
+ * @brief Select neutral v-prime chromaticity.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Value 9/19 (0.473684211), the CIE 1976 v' of the equal-energy white
+ * point. Substituted for chromaticity of zero-luminance or invalid input.
+ * Defined here only if UVSCALE is not already defined by tiffio.h.
+ */
+
+/**
+ * @def UVSCALE
+ * @brief Scale uniform eight-bit chromaticity for LogLuv32.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Value 410: multiplies u' and v' into the 8-bit fields of a LogLuv32
+ * pixel (u' and v' are below 0.62, so the product fits in 8 bits).
+ * Defined here only if not already defined by tiffio.h.
+ */
+
+/**
+ * @def M_LN2
+ * @brief Supply the natural logarithm of two when absent.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Fallback definition of ln 2 for platforms whose <math.h> lacks it; used
+ * by the log-luminance decoders.
+ */
+
+/**
+ * @def M_PI
+ * @brief Supply pi when absent.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Fallback definition of pi for platforms whose <math.h> lacks it; used by
+ * uv2ang.
+ */
+
+/**
+ * @def TIFF_RAND_MAX
+ * @brief Limit SGILog pseudo-random output to fifteen bits.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Value 32767, the largest value returned by _TIFFRand; tiff_itrunc divides
+ * by it to scale dither noise to one unit.
+ */
+
+/**
+ * @def NANGLES
+ * @brief Partition the gamut perimeter into one hundred hue angles.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Value 100: the number of hue bins in the static oog_encode lookup table.
+ * Undefined again after oog_encode.
+ */
+
+/**
+ * @def uv2ang(u, v)
+ * @brief Map finite chromaticity to a bounded hue lookup angle.
+ * @ingroup libtiff_private_sgilog
+ *
+ * Evaluates u and v once each and returns the atan2 hue around the neutral
+ * point (U_NEU, V_NEU), scaled to a double in [0, NANGLES). Undefined
+ * again after oog_encode.
+ *
+ * @param[in] u Finite u-prime chromaticity coordinate.
+ * @param[in] v Finite v-prime chromaticity coordinate.
+ */
+
+/**
+ * @def PACK
+ * @brief Combine directory format fields for a local inference switch.
+ * @ingroup libtiff_private_sgilog
+ *
+ * The grayscale three-argument form takes [in] s sample count, [in] b
+ * bit depth, and [in] f sample format. The colour two-argument form takes
+ * [in] a bit depth and [in] b sample format. These function-local macros
+ * share a name; the reference displays the last parsed argument shape.
+ * Each argument is evaluated once; each macro is undefined at the end of its
+ * function.
+ *
+ * @return Integer switch key under the enclosing format-inference layout.
+ */

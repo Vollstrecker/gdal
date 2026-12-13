@@ -713,7 +713,7 @@ double PCIDSK2Band::GetNoDataValue(int *pbSuccess)
     }
 
     PCIDSK2Dataset *poGDS = cpl::down_cast<PCIDSK2Dataset *>(poDS);
-    pszNoData = poGDS->GetMetadataItem("NO_DATA_VALUE", "");
+    pszNoData = poGDS ? poGDS->GetMetadataItem("NO_DATA_VALUE", "") : nullptr;
     if (pszNoData != nullptr)
     {
         if (pbSuccess)
@@ -1436,7 +1436,7 @@ CPLErr PCIDSK2Dataset::SetSpatialRef(const OGRSpatialReference *poSRS)
 
 const OGRSpatialReference *PCIDSK2Dataset::GetSpatialRef() const
 {
-    return GetSpatialRef(false);
+    return GetSpatialRef(nBands != 0);
 }
 
 const OGRSpatialReference *PCIDSK2Dataset::GetSpatialRefRasterOnly() const

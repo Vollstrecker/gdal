@@ -90,7 +90,7 @@ struct BandMetadata
 }  // namespace
 
 /************************************************************************/
-/*                     GetThresholdMinTilesPerJob()                     */
+/*                   GetThresholdMinThreadsForSpawn()                   */
 /************************************************************************/
 
 static int GetThresholdMinThreadsForSpawn()
@@ -308,8 +308,8 @@ GDALRasterTileAlgorithm::GDALRasterTileAlgorithm(bool standaloneStep)
     auto &excludedValuesArg =
         AddArg("excluded-values", 0,
                _("Tuples of values (e.g. <R>,<G>,<B> or (<R1>,<G1>,<B1>),"
-                 "(<R2>,<G2>,<B2>)) that must beignored as contributing source "
-                 "pixels during (average) resampling"),
+                 "(<R2>,<G2>,<B2>)) that must be ignored as contributing "
+                 "source pixels during (average) resampling"),
                &m_excludedValues)
             .SetCategory(ADVANCED_RESAMPLING_CATEGORY);
     auto &excludedValuesPctThresholdArg =
@@ -720,8 +720,8 @@ static bool GenerateTile(
         }
     }
 
-    VSIMkdir(osDirZ.c_str(), 0755);
-    VSIMkdir(osDirX.c_str(), 0755);
+    CPL_IGNORE_RET_VAL(VSIMkdir(osDirZ.c_str(), 0755));
+    CPL_IGNORE_RET_VAL(VSIMkdir(osDirX.c_str(), 0755));
 
     const bool bSupportsCreateOnlyVisibleAtCloseTime =
         m_poDstDriver->GetMetadataItem(
@@ -1385,7 +1385,7 @@ static bool GenerateTile(
         bRet = VSIFCloseL(fp) == 0 && bRet &&
                VSIRename(osTmpFilename.c_str(), osFilename.c_str()) == 0;
         if (!bRet)
-            VSIUnlink(osTmpFilename.c_str());
+            VSIUnlinkOrEmit(osTmpFilename.c_str(), CE_Failure);
 
         return bRet;
     }
@@ -1467,14 +1467,15 @@ static bool GenerateTile(
             bRet = VSIRename(osTmpFilename.c_str(), osFilename.c_str()) == 0;
             if (bAuxXML)
             {
-                VSIRename((osTmpFilename + ".aux.xml").c_str(),
-                          (osFilename + ".aux.xml").c_str());
+                CPL_IGNORE_RET_VAL(
+                    VSIRename((osTmpFilename + ".aux.xml").c_str(),
+                              (osFilename + ".aux.xml").c_str()));
             }
         }
     }
     else
     {
-        VSIUnlink(osTmpFilename.c_str());
+        CPL_IGNORE_RET_VAL(VSIUnlink(osTmpFilename.c_str()));
     }
     return bRet;
 }
@@ -1510,8 +1511,8 @@ GenerateOverviewTile(GDALDataset &oSrcDS, GDALDriver *m_poDstDriver,
             return true;
     }
 
-    VSIMkdir(osDirZ.c_str(), 0755);
-    VSIMkdir(osDirX.c_str(), 0755);
+    CPL_IGNORE_RET_VAL(VSIMkdir(osDirZ.c_str(), 0755));
+    CPL_IGNORE_RET_VAL(VSIMkdir(osDirX.c_str(), 0755));
 
     const bool bSupportsCreateOnlyVisibleAtCloseTime =
         m_poDstDriver->GetMetadataItem(
@@ -1764,9 +1765,10 @@ GenerateOverviewTile(GDALDataset &oSrcDS, GDALDriver *m_poDstDriver,
             if (bBlank)
             {
                 poOutDS.reset();
-                VSIUnlink(osTmpFilename.c_str());
+                VSIUnlinkOrEmit(osTmpFilename.c_str(), CE_Warning);
                 if (bAuxXML)
-                    VSIUnlink((osTmpFilename + ".aux.xml").c_str());
+                    CPL_IGNORE_RET_VAL(
+                        VSIUnlink((osTmpFilename + ".aux.xml").c_str()));
                 return true;
             }
         }
@@ -1780,14 +1782,15 @@ GenerateOverviewTile(GDALDataset &oSrcDS, GDALDriver *m_poDstDriver,
             bRet = VSIRename(osTmpFilename.c_str(), osFilename.c_str()) == 0;
             if (bAuxXML)
             {
-                VSIRename((osTmpFilename + ".aux.xml").c_str(),
-                          (osFilename + ".aux.xml").c_str());
+                CPL_IGNORE_RET_VAL(
+                    VSIRename((osTmpFilename + ".aux.xml").c_str(),
+                              (osFilename + ".aux.xml").c_str()));
             }
         }
     }
     else
     {
-        VSIUnlink(osTmpFilename.c_str());
+        CPL_IGNORE_RET_VAL(VSIUnlink(osTmpFilename.c_str()));
     }
     return bRet;
 }
@@ -4627,8 +4630,9 @@ bool GDALRasterTileAlgorithm::RunStep(GDALPipelineStepRunContext &ctxt)
             m_tileSize = 256;
         if (m_maxZoomLevel < 0)
         {
-            m_maxZoomLevel = static_cast<int>(std::ceil(std::log2(
-                std::max(1, std::max(nSrcWidth, nSrcHeight) / m_tileSize))));
+            m_maxZoomLevel = static_cast<int>(std::ceil(std::log2(std::max(
+                1.0, static_cast<double>(std::max(nSrcWidth, nSrcHeight)) /
+                         m_tileSize))));
         }
         if (bHasNorthUpSrcGT)
         {
@@ -5246,7 +5250,7 @@ bool GDALRasterTileAlgorithm::RunStep(GDALPipelineStepRunContext &ctxt)
         return aosCreationOptions;
     };
 
-    VSIMkdir(m_outputDir.c_str(), 0755);
+    CPL_IGNORE_RET_VAL(VSIMkdir(m_outputDir.c_str(), 0755));
     VSIStatBufL sStat;
     if (VSIStatL(m_outputDir.c_str(), &sStat) != 0 || !VSI_ISDIR(sStat.st_mode))
     {

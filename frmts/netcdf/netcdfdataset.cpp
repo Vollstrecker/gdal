@@ -2928,7 +2928,9 @@ CPLErr netCDFDataset::Close(GDALProgressFunc, void *)
 
 #ifdef ENABLE_NCDUMP
         if (bFileToDestroyAtClosing)
-            VSIUnlink(osFilename);
+        {
+            VSIUnlinkOrEmit(osFilename, CE_Warning);
+        }
 #endif
 
         if (GDALPamDataset::Close() != CE_None)
@@ -5127,9 +5129,23 @@ int NCDFWriteSRSVariable(int cdfid, const OGRSpatialReference *poSRS,
 {
     char *pszCFProjection = nullptr;
     char **papszKeyValues = nullptr;
-    poSRS->exportToCF1(&pszCFProjection, &papszKeyValues, nullptr, nullptr);
 
-    if (bWriteGDALTags)
+    // If the CRS cannot be written in a CF-1 format, fall back to writing the WKT to a "crs"
+    // variable.
+    if (poSRS->exportToCF1(&pszCFProjection, &papszKeyValues, nullptr,
+                           nullptr) != OGRERR_NONE)
+    {
+        CPLError(CE_Warning, CPLE_AppDefined,
+                 "Cannot represent CRS in netCDF CF-compliant format.");
+        pszCFProjection = CPLStrdup("crs");
+        if (bWriteGDALTags)
+        {
+            const std::string osWKT = poSRS->exportToWkt();
+            papszKeyValues = CSLSetNameValue(papszKeyValues, NCDF_SPATIAL_REF,
+                                             osWKT.c_str());
+        }
+    }
+    else if (bWriteGDALTags)
     {
         const char *pszWKT = CSLFetchNameValue(papszKeyValues, NCDF_CRS_WKT);
         if (pszWKT)
@@ -5143,7 +5159,7 @@ int NCDFWriteSRSVariable(int cdfid, const OGRSpatialReference *poSRS,
     const int nValues = CSLCount(papszKeyValues);
 
     int NCDFVarID;
-    std::string varNameRadix(pszCFProjection);
+    const std::string varNameRadix(pszCFProjection ? pszCFProjection : "");
     int nCounter = 2;
     while (true)
     {
@@ -6865,8 +6881,10 @@ bool netCDFDataset::CloneVariableContent(int old_cdfid, int new_cdfid,
     int nVarDimCount = -1;
     int status = nc_inq_varndims(old_cdfid, nSrcVarId, &nVarDimCount);
     NCDF_ERR(status);
-    int anDimIds[] = {-1, 1};
-    status = nc_inq_vardimid(old_cdfid, nSrcVarId, anDimIds);
+    if (nVarDimCount < 0)
+        return false;
+    std::vector<int> anDimIds(nVarDimCount);
+    status = nc_inq_vardimid(old_cdfid, nSrcVarId, anDimIds.data());
     NCDF_ERR(status);
     nc_type nc_datatype = NC_NAT;
     status = nc_inq_vartype(old_cdfid, nSrcVarId, &nc_datatype);
@@ -7341,7 +7359,7 @@ bool netCDFDataset::GrowDim(int nLayerId, int nDimIdToGrow, size_t nNewSize)
         CPLError(CE_Failure, CPLE_FileIO, "Renaming of files failed");
         return false;
     }
-    VSIUnlink(osOriFilename);
+    VSIUnlinkOrEmit(osOriFilename, CE_Warning);
 
     CPLString osFilenameForNCOpen(osFilename);
 #if defined(_WIN32) && !defined(NETCDF_USES_UTF8)
@@ -11069,9 +11087,30 @@ static CPLErr NCDFGet1DVar(int nCdfId, int nVarId, char **pszValue)
     switch (nVarType)
     {
         case NC_CHAR:
-            nc_get_vara_text(nCdfId, nVarId, start, count, pszVarValue);
+        {
+            if (nVarLen >= nVarValueSize)
+            {
+                nVarValueSize = nVarLen + 1;
+                char *pszVarValueNew = static_cast<char *>(
+                    VSI_REALLOC_VERBOSE(pszVarValue, nVarValueSize));
+                if (!pszVarValueNew)
+                {
+                    CPLFree(pszVarValue);
+                    return CE_Failure;
+                }
+                pszVarValue = pszVarValueNew;
+            }
+            status =
+                nc_get_vara_text(nCdfId, nVarId, start, count, pszVarValue);
+            if (status != NC_NOERR)
+            {
+                CPLFree(pszVarValue);
+                return CE_Failure;
+            }
             pszVarValue[nVarLen] = '\0';
             break;
+        }
+
         case NC_BYTE:
         {
             signed char *pscTemp = static_cast<signed char *>(

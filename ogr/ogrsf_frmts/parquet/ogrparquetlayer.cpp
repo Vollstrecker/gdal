@@ -2113,8 +2113,12 @@ bool OGRParquetLayer::ReadNextBatch()
                 auto poRowGroup =
                     GetReader()->parquet_reader()->RowGroup(iRowGroup);
 
-                if (iXMinField >= 0 && iYMinField >= 0 && iXMaxField >= 0 &&
-                    iYMaxField >= 0)
+                if (!m_sFilterEnvelope.IsInit())
+                {
+                    // do nothing
+                }
+                else if (iXMinField >= 0 && iYMinField >= 0 &&
+                         iXMaxField >= 0 && iYMaxField >= 0)
                 {
                     if (GetMinMaxForParquetCol(iRowGroup, iXMinField, nullptr,
                                                true, sMin, bFoundMin, false,
@@ -3119,6 +3123,11 @@ template <> struct GetStats<parquet::ByteArrayStatistics>
                     v = std::move(rowGroupVal);
                 }
             }
+            else if (columnChunk->num_values() > 0)
+            {
+                bFound = false;
+                break;
+            }
         }
         return v;
     }
@@ -3151,7 +3160,7 @@ template <> struct GetStats<parquet::ByteArrayStatistics>
                     v = std::move(rowGroupVal);
                 }
             }
-            else
+            else if (columnChunk->num_values() > 0)
             {
                 bFound = false;
                 break;

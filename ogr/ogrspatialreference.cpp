@@ -4183,6 +4183,12 @@ OGRErr OGRSpatialReference::SetFromUserInput(const char *pszDefinition,
 
     if (STARTS_WITH_CI(pszDefinition, "DICT:") && strstr(pszDefinition, ","))
     {
+        if (!CPLTestBool(
+                CSLFetchNameValueDef(papszOptions, "ALLOW_FILE_ACCESS", "YES")))
+        {
+            return OGRERR_CORRUPT_DATA;
+        }
+
         char *pszFile = CPLStrdup(pszDefinition + 5);
         char *pszCode = strstr(pszFile, ",") + 1;
 
@@ -4365,22 +4371,11 @@ OGRErr OGRSpatialReference::SetFromUserInput(const char *pszDefinition,
     }
 
     /* -------------------------------------------------------------------- */
-    /*      Try to open it as a file.                                       */
+    /*      Try to open it as a file, if allowed.                           */
     /* -------------------------------------------------------------------- */
     if (!CPLTestBool(
             CSLFetchNameValueDef(papszOptions, "ALLOW_FILE_ACCESS", "YES")))
     {
-        VSIStatBufL sStat;
-        if (STARTS_WITH(pszDefinition, "/vsi") ||
-            VSIStatExL(pszDefinition, &sStat, VSI_STAT_EXISTS_FLAG) == 0)
-        {
-            CPLError(CE_Failure, CPLE_AppDefined,
-                     "Cannot import %s due to ALLOW_FILE_ACCESS=NO",
-                     pszDefinition);
-            return OGRERR_FAILURE;
-        }
-        // We used to silently return an error without a CE_Failure message
-        // Cf https://github.com/Toblerity/Fiona/issues/1063
         return OGRERR_CORRUPT_DATA;
     }
 

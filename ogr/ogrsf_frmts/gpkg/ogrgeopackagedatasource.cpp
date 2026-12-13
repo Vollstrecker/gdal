@@ -1125,7 +1125,8 @@ CPLErr GDALGeoPackageDataset::IRasterIO(
 
 static int GetOGRTableLimit()
 {
-    return atoi(CPLGetConfigOption("OGR_TABLE_LIMIT", "10000"));
+    return std::clamp(atoi(CPLGetConfigOption("OGR_TABLE_LIMIT", "10000")), 0,
+                      (std::numeric_limits<int>::max() - 1) / 10);
 }
 
 /************************************************************************/
@@ -1138,10 +1139,11 @@ GDALGeoPackageDataset::GetNameTypeMapFromSQliteMaster()
     if (!m_oMapNameToType.empty())
         return m_oMapNameToType;
 
-    CPLString osSQL(
-        "SELECT name, type FROM sqlite_master WHERE "
-        "type IN ('view', 'table') OR "
-        "(name LIKE 'trigger_%_feature_count_%' AND type = 'trigger')");
+    CPLString osSQL("SELECT name, type FROM sqlite_master WHERE "
+                    "type IN ('view', 'table') OR "
+                    "(name LIKE 'trigger\\_%\\_feature\\_count\\_%' "
+                    "ESCAPE '\\' "
+                    "AND type = 'trigger')");
     const int nTableLimit = GetOGRTableLimit();
     if (nTableLimit > 0)
     {
@@ -1584,9 +1586,11 @@ int GDALGeoPackageDataset::Open(GDALOpenInfo *poOpenInfo,
                 "xmin, 0 AS ymin, 0 AS xmax, 0 AS ymax, 0 AS "
                 "is_in_gpkg_contents, type AS object_type "
                 "FROM sqlite_master WHERE type IN ('table', 'view') "
-                "AND name NOT LIKE 'gpkg_%' "
-                "AND name NOT LIKE 'vgpkg_%' "
-                "AND name NOT LIKE 'rtree_%' AND name NOT LIKE 'sqlite_%' "
+                "AND name <> 'gpkgext_relations' "
+                "AND name NOT LIKE 'gpkg\\_%' ESCAPE '\\' "
+                "AND name NOT LIKE 'vgpkg\\_%' ESCAPE '\\' "
+                "AND name NOT LIKE 'rtree\\_%' ESCAPE '\\' "
+                "AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' "
                 // Avoid reading those views from simple_sewer_features.gpkg
                 "AND name NOT IN ('st_spatial_ref_sys', 'spatial_ref_sys', "
                 "'st_geometry_columns', 'geometry_columns') "
@@ -1884,9 +1888,9 @@ void GDALGeoPackageDataset::DetectSpatialRefSysColumns()
 void GDALGeoPackageDataset::FixupWrongRTreeTrigger()
 {
     auto oResult = SQLQuery(
-        hDB,
-        "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND "
-        "NAME LIKE 'rtree_%_update3' AND sql LIKE '% AFTER UPDATE OF % ON %'");
+        hDB, "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND "
+             "NAME LIKE 'rtree\\_%\\_update3'  ESCAPE '\\' "
+             "AND sql LIKE '% AFTER UPDATE OF % ON %'");
     if (oResult == nullptr)
         return;
     if (oResult->RowCount() > 0)
@@ -3026,9 +3030,9 @@ bool GDALGeoPackageDataset::OpenRaster(
 
 const OGRSpatialReference *GDALGeoPackageDataset::GetSpatialRef() const
 {
-    if (GetLayerCount())
-        return GDALDataset::GetSpatialRef();
-    return GetSpatialRefRasterOnly();
+    if (nBands)
+        return GetSpatialRefRasterOnly();
+    return GetSpatialRefVectorOnly();
 }
 
 /************************************************************************/
@@ -3189,7 +3193,7 @@ CPLErr GDALGeoPackageDataset::SetGeoTransform(const GDALGeoTransform &gt)
 
 CPLErr GDALGeoPackageDataset::FinalizeRasterRegistration()
 {
-    OGRErr eErr;
+    OGRErr eErr = OGRERR_NONE;
 
     m_dfTMSMinX = m_gt[0];
     m_dfTMSMaxY = m_gt[3];
@@ -3207,10 +3211,15 @@ CPLErr GDALGeoPackageDataset::FinalizeRasterRegistration()
 
     double dfPixelXSizeZoomLevel0 = m_gt[1] * (1 << m_nZoomLevel);
     double dfPixelYSizeZoomLevel0 = fabs(m_gt[5]) * (1 << m_nZoomLevel);
-    int nTileXCountZoomLevel0 =
-        std::max(1, DIV_ROUND_UP((nRasterXSize >> m_nZoomLevel), nTileWidth));
-    int nTileYCountZoomLevel0 =
-        std::max(1, DIV_ROUND_UP((nRasterYSize >> m_nZoomLevel), nTileHeight));
+
+    int nTileXCountZoomLevel0{std::max(
+        1, static_cast<int>(std::ceil(
+               (static_cast<double>(nRasterXSize) /
+                (static_cast<double>(nTileWidth) * (1 << m_nZoomLevel))))))};
+    int nTileYCountZoomLevel0{std::max(
+        1, static_cast<int>(std::ceil(
+               (static_cast<double>(nRasterYSize) /
+                (static_cast<double>(nTileHeight) * (1 << m_nZoomLevel))))))};
 
     const auto poTS = GetTilingScheme(m_osTilingScheme);
     if (poTS)
@@ -3455,7 +3464,15 @@ CPLErr GDALGeoPackageDataset::IFlushCacheWithErrCode(bool bAtClosing)
             {
                 poBand->InvalidateStatistics();
                 if (psPam && psPam->pszPamFilename)
-                    VSIUnlink(psPam->pszPamFilename);
+                {
+                    VSIStatBufL sStatBuf;
+                    if (VSIUnlink(psPam->pszPamFilename) != 0 &&
+                        VSIStatL(psPam->pszPamFilename, &sStatBuf) == 0)
+                    {
+                        CPLError(CE_Warning, CPLE_FileIO, "Cannot delete %s",
+                                 psPam->pszPamFilename);
+                    }
+                }
             }
         }
 
@@ -9145,7 +9162,7 @@ static void GPKG_GDAL_GetMimeType(sqlite3_context *pContext, int /*argc*/,
     }
     else
         sqlite3_result_null(pContext);
-    VSIUnlink(osMemFileName);
+    CPL_IGNORE_RET_VAL(VSIUnlink(osMemFileName));
 }
 
 /************************************************************************/
@@ -9171,7 +9188,7 @@ static void GPKG_GDAL_GetBandCount(sqlite3_context *pContext, int /*argc*/,
     }
     else
         sqlite3_result_null(pContext);
-    VSIUnlink(osMemFileName);
+    CPL_IGNORE_RET_VAL(VSIUnlink(osMemFileName));
 }
 
 /************************************************************************/
@@ -9199,7 +9216,7 @@ static void GPKG_GDAL_HasColorTable(sqlite3_context *pContext, int /*argc*/,
     }
     else
         sqlite3_result_null(pContext);
-    VSIUnlink(osMemFileName);
+    CPL_IGNORE_RET_VAL(VSIUnlink(osMemFileName));
 }
 
 /************************************************************************/
@@ -9811,12 +9828,12 @@ GDALGeoPackageDataset::GetFieldDomainNames(CSLConstList) const
 
     std::unique_ptr<SQLResult> oResultTable;
     {
-        std::string osSQL =
-            "SELECT DISTINCT constraint_name "
-            "FROM gpkg_data_column_constraints "
-            "WHERE constraint_name NOT LIKE '_%_domain_description' "
-            "ORDER BY constraint_name "
-            "LIMIT 10000"  // to avoid denial of service
+        std::string osSQL = "SELECT DISTINCT constraint_name "
+                            "FROM gpkg_data_column_constraints "
+                            "WHERE constraint_name "
+                            "NOT LIKE '\\_%\\_domain\\_description' ESCAPE '\\'"
+                            "ORDER BY constraint_name "
+                            "LIMIT 10000"  // to avoid denial of service
             ;
         oResultTable = SQLQuery(hDB, osSQL.c_str());
         if (!oResultTable)

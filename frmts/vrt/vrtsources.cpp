@@ -774,10 +774,8 @@ CPLErr VRTSimpleSource::ParseSrcRectAndDstRect(const CPLXMLNode *psSrc)
     if (psDstRect)
     {
         double xOff = GetAttrValue(psDstRect, "xOff", UNINIT_WINDOW);
-        ;
         double yOff = GetAttrValue(psDstRect, "yOff", UNINIT_WINDOW);
         double xSize = GetAttrValue(psDstRect, "xSize", UNINIT_WINDOW);
-        ;
         double ySize = GetAttrValue(psDstRect, "ySize", UNINIT_WINDOW);
         // Test written that way to catch NaN values
         if (!(xOff >= INT_MIN && xOff <= INT_MAX) ||
@@ -1932,7 +1930,8 @@ CPLErr VRTSimpleSource::GetHistogram(int nXSize, int nYSize, double dfMin,
                          &nReqXSize, &nReqYSize, &nOutXOff, &nOutYOff,
                          &nOutXSize, &nOutYSize, bError) ||
         nReqXOff != 0 || nReqYOff != 0 || nReqXSize != l_band->GetXSize() ||
-        nReqYSize != l_band->GetYSize())
+        nReqYSize != l_band->GetYSize() || nOutXOff != 0 || nOutYOff != 0 ||
+        nOutXSize != nXSize || nOutYSize != nYSize)
     {
         return CE_Failure;
     }
@@ -4044,10 +4043,7 @@ CPLErr VRTComplexSource::RasterIOInternal(
                                                 (m_dfSrcMax - m_dfSrcMin);
                     if (m_bClip)
                     {
-                        if (dfPowVal < 0.0)
-                            dfPowVal = 0.0;
-                        else if (dfPowVal > 1.0)
-                            dfPowVal = 1.0;
+                        dfPowVal = std::clamp(dfPowVal, 0.0, 1.0);
                     }
                     fResult =
                         static_cast<WorkingDT>((m_dfDstMax - m_dfDstMin) *
@@ -4188,7 +4184,8 @@ CPLErr VRTComplexSource::GetHistogram(int nXSize, int nYSize, double dfMin,
                                       GDALProgressFunc pfnProgress,
                                       void *pProgressData)
 {
-    if (AreValuesUnchanged())
+    if (AreValuesUnchanged() &&
+        (m_nProcessingFlags & PROCESSING_FLAG_NODATA) == 0)
     {
         return VRTSimpleSource::GetHistogram(
             nXSize, nYSize, dfMin, dfMax, nBuckets, panHistogram,

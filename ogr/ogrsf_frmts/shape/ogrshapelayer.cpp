@@ -1444,8 +1444,16 @@ int OGRShapeLayer::GetFeatureCountWithSpatialFilterOnly()
 
         // Read full shape for point layers.
         SHPObject *psShape = nullptr;
-        if (bExpectPoints ||
-            m_hSHP->panRecOffset[iShape] == 0 /* lazy shx loading case */)
+        if (iShape < 0 || iShape >= m_hSHP->nRecords)
+        {
+            CPLDebug(
+                "SHAPE",
+                "GetFeatureCountWithSpatialFilterOnly(): invalid iShape = %d",
+                iShape);
+            continue;
+        }
+        else if (bExpectPoints ||
+                 m_hSHP->panRecOffset[iShape] == 0 /* lazy shx loading case */)
             psShape = SHPReadObject(m_hSHP, iShape);
 
         /* --------------------------------------------------------------------
@@ -1456,8 +1464,7 @@ int OGRShapeLayer::GetFeatureCountWithSpatialFilterOnly()
         /*      shape later. */
         /* --------------------------------------------------------------------
          */
-        else if (iShape >= 0 && iShape < m_hSHP->nRecords &&
-                 m_hSHP->panRecSize[iShape] > 4 + 8 * 4)
+        else if (m_hSHP->panRecSize[iShape] > 4 + 8 * 4)
         {
             GByte abyBuf[4 + 8 * 4] = {};
             if (m_hSHP->sHooks.FSeek(
@@ -2780,7 +2787,7 @@ OGRErr OGRShapeLayer::CreateSpatialIndex(int nMaxDepth)
 /*                         CheckFileDeletion()                          */
 /************************************************************************/
 
-static void CheckFileDeletion(const CPLString &osFilename)
+static bool CheckFileDeletion(const CPLString &osFilename)
 {
     // On Windows, sometimes the file is still triansiently reported
     // as existing although being deleted, which makes QGIS things that
@@ -2792,14 +2799,16 @@ static void CheckFileDeletion(const CPLString &osFilename)
                  "File %s is still reported as existing whereas "
                  "it should have been deleted",
                  osFilename.c_str());
+        return false;
     }
+    return true;
 }
 
 /************************************************************************/
 /*                          ForceDeleteFile()                           */
 /************************************************************************/
 
-static void ForceDeleteFile(const CPLString &osFilename)
+static bool ForceDeleteFile(const CPLString &osFilename)
 {
     if (VSIUnlink(osFilename) != 0)
     {
@@ -2811,7 +2820,7 @@ static void ForceDeleteFile(const CPLString &osFilename)
                      VSIStrerror(errno));
         }
     }
-    CheckFileDeletion(osFilename);
+    return CheckFileDeletion(osFilename);
 }
 
 /************************************************************************/
@@ -3020,7 +3029,7 @@ OGRErr OGRShapeLayer::Repack()
 
         if (eErr != OGRERR_NONE)
         {
-            VSIUnlink(oTempFileDBF);
+            ForceDeleteFile(oTempFileDBF);
             return eErr;
         }
     }
@@ -3062,7 +3071,7 @@ OGRErr OGRShapeLayer::Repack()
         if (hNewSHP == nullptr)
         {
             if (!oTempFileDBF.empty())
-                VSIUnlink(oTempFileDBF);
+                ForceDeleteFile(oTempFileDBF);
             return OGRERR_FAILURE;
         }
 
@@ -3127,10 +3136,10 @@ OGRErr OGRShapeLayer::Repack()
 
         if (eErr != OGRERR_NONE)
         {
-            VSIUnlink(oTempFileSHP);
-            VSIUnlink(oTempFileSHX);
+            ForceDeleteFile(oTempFileSHP);
+            ForceDeleteFile(oTempFileSHX);
             if (!oTempFileDBF.empty())
-                VSIUnlink(oTempFileDBF);
+                ForceDeleteFile(oTempFileDBF);
             free(panRecOffsetNew);
             free(panRecSizeNew);
             return eErr;
@@ -3268,7 +3277,7 @@ OGRErr OGRShapeLayer::Repack()
             DBFClose(m_hDBF);
             m_hDBF = nullptr;
 
-            if (VSIUnlink(osDBFName) != 0)
+            if (!ForceDeleteFile(osDBFName))
             {
                 CPLError(CE_Failure, CPLE_FileIO,
                          "Failed to delete old DBF file: %s",
@@ -3277,7 +3286,7 @@ OGRErr OGRShapeLayer::Repack()
                 m_hDBF =
                     m_poDS->DS_DBFOpen(osDBFName, m_bUpdateAccess ? "r+" : "r");
 
-                VSIUnlink(oTempFileDBF);
+                ForceDeleteFile(oTempFileDBF);
 
                 return OGRERR_FAILURE;
             }

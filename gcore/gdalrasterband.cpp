@@ -7408,6 +7408,10 @@ CPLErr GDALRasterBand::ComputeStatistics(int bApproxOK, double *pdfMin,
             int nChunksPerRow = nBlocksPerRow;
             int nChunksPerCol = nBlocksPerColumn;
 
+            // We do not due multi-threaded statistics computation currently
+            // in this code path, but we optimize the requested chunk size
+            // to allow for example multi-threaded decoding in the GeoTIFF
+            // driver
             int nThreads = 1;
             if (nChunkYSize > 1)
             {
@@ -7697,6 +7701,7 @@ CPLErr GDALRasterBand::ComputeStatistics(int bApproxOK, double *pdfMin,
             {
                 nThreads = GDALGetNumThreads(CPLGetNumCPUs(),
                                              /* bDefaultToAllCPUs = */ false);
+                psThreadPool = GDALGetGlobalThreadPool(nThreads);
             }
 
             int nNewChunkXSize = nChunkXSize;

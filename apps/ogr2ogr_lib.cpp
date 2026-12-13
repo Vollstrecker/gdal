@@ -49,6 +49,7 @@
 #include "gdal_alg_priv.h"
 #include "gdal_priv.h"
 #include "gdal_thread_pool.h"
+#include "ograrrowarrayhelper.h"
 #include "ogr_api.h"
 #include "ogr_core.h"
 #include "ogr_feature.h"
@@ -2185,8 +2186,9 @@ GDALVectorTranslateCreateCopy(GDALDriver *poDriver, const char *pszDest,
         if (hIdentifyingDriver != nullptr &&
             EQUAL(GDALGetDescription(hIdentifyingDriver), "GML"))
         {
-            VSIUnlink(pszDest);
-            VSIUnlink(CPLResetExtensionSafe(pszDest, "gfs").c_str());
+            CPL_IGNORE_RET_VAL(VSIUnlink(pszDest));
+            CPL_IGNORE_RET_VAL(
+                VSIUnlink(CPLResetExtensionSafe(pszDest, "gfs").c_str()));
         }
     }
 
@@ -2817,6 +2819,11 @@ GDALDatasetH GDALVectorTranslate(const char *pszDest, GDALDatasetH hDstDS,
             poDriver->GetMetadataItem(
                 GDAL_DCAP_MULTIPLE_VECTOR_LAYERS_IN_DIRECTORY);
 
+        const bool bShapefileZip =
+            EQUAL(poDriver->GetDescription(), "ESRI Shapefile") &&
+            (osDestFilename.endsWith(".shp.zip") ||
+             osDestFilename.endsWith(".SHP.ZIP"));
+
         /* ------------------------------------------------------------------ */
         /*   Special case to improve user experience when translating         */
         /*   a datasource with multiple layers into a shapefile. If the       */
@@ -2844,7 +2851,7 @@ GDALDatasetH GDALVectorTranslate(const char *pszDest, GDALDatasetH hDstDS,
         }
 
         if (psOptions->bInvokedFromGdalAlgorithm && !bSingleLayer &&
-            !bOutputDirectory &&
+            !bOutputDirectory && !bShapefileZip &&
             !poDriver->GetMetadataItem(GDAL_DCAP_MULTIPLE_VECTOR_LAYERS))
         {
             CPLError(CE_Failure, CPLE_AppDefined,
@@ -5248,6 +5255,9 @@ SetupTargetLayer::Setup(OGRLayer *poSrcLayer, const char *pszNewLayerName,
     const int nSrcFieldCount = poSrcFDefn->GetFieldCount();
     int iSrcFIDField = -1;
 
+    // Fixed-schema layers (e.g. DXF, DGN) cannot create fields
+    const bool bCanCreateField = poDstLayer->TestCapability(OLCCreateField);
+
     // Initialize the index-to-index map to -1's
     std::vector<int> anMap(nSrcFieldCount, -1);
 
@@ -5376,7 +5386,8 @@ SetupTargetLayer::Setup(OGRLayer *poSrcLayer, const char *pszNewLayerName,
                 {
                     anMap[iSrcField] = iDstField;
                 }
-                else if (poDstLayer->CreateField(&oFieldDefn) == OGRERR_NONE)
+                else if (bCanCreateField &&
+                         poDstLayer->CreateField(&oFieldDefn) == OGRERR_NONE)
                 {
                     /* now that we've created a field, GetLayerDefn() won't
                      * return NULL */
@@ -5398,7 +5409,7 @@ SetupTargetLayer::Setup(OGRLayer *poSrcLayer, const char *pszNewLayerName,
                         nDstFieldCount++;
                     }
                 }
-                else if (!psOptions->bSkipFailures)
+                else if (bCanCreateField && !psOptions->bSkipFailures)
                     return nullptr;
             }
         }
@@ -5610,7 +5621,8 @@ SetupTargetLayer::Setup(OGRLayer *poSrcLayer, const char *pszNewLayerName,
                 }
             }
 
-            if (poDstLayer->CreateField(&oFieldDefn) == OGRERR_NONE)
+            if (bCanCreateField &&
+                poDstLayer->CreateField(&oFieldDefn) == OGRERR_NONE)
             {
                 /* now that we've created a field, GetLayerDefn() won't return
                  * NULL */
@@ -5648,7 +5660,7 @@ SetupTargetLayer::Setup(OGRLayer *poSrcLayer, const char *pszNewLayerName,
                     nDstFieldCount++;
                 }
             }
-            else if (!psOptions->bSkipFailures)
+            else if (bCanCreateField && !psOptions->bSkipFailures)
                 return nullptr;
 
             if (m_bResolveDomains && !osDomainName.empty())
@@ -5660,7 +5672,8 @@ SetupTargetLayer::Setup(OGRLayer *poSrcLayer, const char *pszNewLayerName,
                     OGRFieldDefn oResolvedField(
                         CPLSPrintf("%s_resolved", oFieldDefn.GetNameRef()),
                         OFTString);
-                    if (poDstLayer->CreateField(&oResolvedField) == OGRERR_NONE)
+                    if (bCanCreateField &&
+                        poDstLayer->CreateField(&oResolvedField) == OGRERR_NONE)
                     {
                         TargetLayerInfo::ResolvedInfo resolvedInfo;
                         resolvedInfo.nSrcField = iField;
@@ -5668,7 +5681,7 @@ SetupTargetLayer::Setup(OGRLayer *poSrcLayer, const char *pszNewLayerName,
                         oMapResolved[nDstFieldCount] = resolvedInfo;
                         nDstFieldCount++;
                     }
-                    else if (!psOptions->bSkipFailures)
+                    else if (bCanCreateField && !psOptions->bSkipFailures)
                         return nullptr;
                 }
             }
@@ -6201,6 +6214,7 @@ bool LayerTranslator::TranslateArrow(
                      m_bWrapDateline, m_osDateLineOffset, m_poUserSourceSRS,
                      nullptr, m_poOutputSRS, m_poGCPCoordTrans, false))
         {
+            schema.release(&schema);
             return false;
         }
     }
@@ -6362,16 +6376,12 @@ bool LayerTranslator::TranslateArrow(
                 };
 
                 OGRWKBPointVisitor oVisitor(psInfo->m_aoReprojectionInfo[0]);
-                const GByte *pabyValidity =
-                    static_cast<const GByte *>(psGeomArray->buffers[0]);
-
                 for (size_t i = 0; i < static_cast<size_t>(nArrayLength); ++i)
                 {
-                    const size_t iShifted =
-                        static_cast<size_t>(i + psGeomArray->offset);
-                    if (!pabyValidity || (pabyValidity[iShifted >> 8] &
-                                          (1 << (iShifted % 8))) != 0)
+                    if (!OGRArrowArrayHelper::IsNull(psGeomArray, i))
                     {
+                        const size_t iShifted =
+                            static_cast<size_t>(i + psGeomArray->offset);
                         const auto nWKBSize =
                             panOffsets[iShifted + 1] - panOffsets[iShifted];
                         OGRWKBUpdatePoints(abyModifiedWKB.data() +
@@ -6398,19 +6408,16 @@ bool LayerTranslator::TranslateArrow(
                     return;
                 }
 
-                const GByte *pabyValidity =
-                    static_cast<const GByte *>(psGeomArray->buffers[0]);
                 const size_t iStart =
                     static_cast<size_t>(iThread * nArrayLength / nThreads);
                 const size_t iMax = static_cast<size_t>(
                     (iThread + 1) * nArrayLength / nThreads);
                 for (size_t i = iStart; i < iMax; ++i)
                 {
-                    const size_t iShifted =
-                        static_cast<size_t>(i + psGeomArray->offset);
-                    if (!pabyValidity || (pabyValidity[iShifted >> 8] &
-                                          (1 << (iShifted % 8))) != 0)
+                    if (!OGRArrowArrayHelper::IsNull(psGeomArray, i))
                     {
+                        const size_t iShifted =
+                            static_cast<size_t>(i + psGeomArray->offset);
                         const auto nWKBSize =
                             panOffsets[iShifted + 1] - panOffsets[iShifted];
                         if (!OGRWKBTransform(
@@ -7536,7 +7543,7 @@ LayerTranslator::GetSrcClipGeom(const OGRSpatialReference *poGeomSRS)
     ClipGeomDesc ret;
     ret.poGeom = poGeom;
     ret.poEnv = poGeom ? &m_oClipSrcEnv : nullptr;
-    ret.bGeomIsRectangle = m_bClipDstIsRectangle;
+    ret.bGeomIsRectangle = m_bClipSrcIsRectangle;
     return ret;
 }
 

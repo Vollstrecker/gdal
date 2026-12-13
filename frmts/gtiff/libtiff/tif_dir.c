@@ -28,6 +28,11 @@
  * Directory Tag Get & Set Routines.
  * (and also some miscellaneous stuff)
  */
+/**
+ * @file tif_dir.c
+ * @brief Implement directory operations and shared owned-array copy helpers.
+ */
+
 #include "tiffiop.h"
 #include <float.h> /*--: for Rational2Double */
 #include <limits.h>
@@ -36,104 +41,417 @@
 /*
  * These are used in the backwards compatibility code...
  */
-#define DATATYPE_VOID 0   /* !untyped data */
-#define DATATYPE_INT 1    /* !signed integer data */
-#define DATATYPE_UINT 2   /* !unsigned integer data */
+/**
+ * @brief Identify legacy DataType untyped samples.
+ * @ingroup libtiff_private_tag_access
+ */
+#define DATATYPE_VOID 0 /* !untyped data */
+/**
+ * @brief Identify legacy DataType signed integer samples.
+ * @ingroup libtiff_private_tag_access
+ */
+#define DATATYPE_INT 1 /* !signed integer data */
+/**
+ * @brief Identify legacy DataType unsigned integer samples.
+ * @ingroup libtiff_private_tag_access
+ */
+#define DATATYPE_UINT 2 /* !unsigned integer data */
+/**
+ * @brief Identify legacy DataType IEEE floating-point samples.
+ * @ingroup libtiff_private_tag_access
+ */
 #define DATATYPE_IEEEFP 3 /* !IEEE floating point data */
 
-static void setByteArray(TIFF *tif, void **vpp, const void *vp, size_t nmemb,
-                         size_t elem_size)
+/**
+ * @brief Discard an old allocation and copy a replacement byte product.
+ * @ingroup libtiff_private_memory
+ *
+ * Frees the old allocation only after the copy, so the source may alias it.
+ * With a non-NULL source, checks the product silently through
+ * _TIFFMultiplySSize(NULL, ..., NULL) and allocates only a positive valid
+ * result. Failure returns NULL and does not preserve old contents. An
+ * allocator limit may report a diagnostic, but other size/allocation failures
+ * have no direct diagnostic. The replacement uses the matching _TIFFfreeExt()
+ * context.
+ *
+ * The old and new pointers are passed by value, not through a void **, so
+ * that callers holding a typed pointer (uint16_t *, float *, ...) do not
+ * store a void * through an lvalue of another pointer type.
+ *
+ * @param[in,out] tif Matching live accounting handle, or NULL.
+ * @param[in] old Compatible allocation to free, or NULL.
+ * @param[in] vp Readable source, or NULL to clear; may point into the old
+ * allocation.
+ * @param[in] nmemb Count representable by tmsize_t for the checked product.
+ * @param[in] elem_size Element byte size representable by tmsize_t.
+ * @return The new allocation, or NULL if vp is NULL, the size is zero or
+ * invalid, or allocation failed.
+ */
+static void *setByteArray(TIFF *tif, void *old, const void *vp, size_t nmemb,
+                          size_t elem_size)
 {
-    if (*vpp)
-    {
-        _TIFFfreeExt(tif, *vpp);
-        *vpp = 0;
-    }
+    void *new_array = NULL;
     if (vp)
     {
         tmsize_t bytes = _TIFFMultiplySSize(NULL, (tmsize_t)nmemb,
                                             (tmsize_t)elem_size, NULL);
         if (bytes)
-            *vpp = (void *)_TIFFmallocExt(tif, bytes);
-        if (*vpp)
-            _TIFFmemcpy(*vpp, vp, bytes);
+        {
+            new_array = _TIFFmallocExt(tif, bytes);
+        }
+        if (new_array)
+        {
+            _TIFFmemcpy(new_array, vp, bytes);
+        }
     }
+    if (old)
+    {
+        _TIFFfreeExt(tif, old);
+    }
+    return new_array;
 }
 void _TIFFsetByteArray(void **vpp, const void *vp, uint32_t n)
 {
-    setByteArray(NULL, vpp, vp, n, 1);
+    *vpp = setByteArray(NULL, *vpp, vp, n, 1);
 }
 void _TIFFsetByteArrayExt(TIFF *tif, void **vpp, const void *vp, uint32_t n)
 {
-    setByteArray(tif, vpp, vp, n, 1);
+    *vpp = setByteArray(tif, *vpp, vp, n, 1);
 }
 
+/**
+ * @brief Replace an owned string byte sequence with a copy.
+ * @ingroup libtiff_private_memory
+ *
+ * Delegates to setByteArray() with its destructive replacement, checked-
+ * product, ownership, and diagnostic rules. Allocation failure loses the old
+ * allocation and leaves a NULL result slot. Returns no status.
+ *
+ * @param[in,out] tif Matching live accounting handle, or NULL.
+ * @param[in,out] cpp Non-NULL owned-allocation slot; replaced after copying.
+ * @param[in] cp Readable source, or NULL to clear; may point into the old
+ * allocation.
+ * @param[in] n Number of bytes; no terminator is added.
+ */
 static void _TIFFsetNString(TIFF *tif, char **cpp, const char *cp, uint32_t n)
 {
-    setByteArray(tif, (void **)cpp, cp, n, 1);
+    *cpp = (char *)setByteArray(tif, *cpp, cp, n, 1);
 }
 
 void _TIFFsetShortArray(uint16_t **wpp, const uint16_t *wp, uint32_t n)
 {
-    setByteArray(NULL, (void **)wpp, wp, n, sizeof(uint16_t));
+    *wpp = (uint16_t *)setByteArray(NULL, *wpp, wp, n, sizeof(uint16_t));
 }
 void _TIFFsetShortArrayExt(TIFF *tif, uint16_t **wpp, const uint16_t *wp,
                            uint32_t n)
 {
-    setByteArray(tif, (void **)wpp, wp, n, sizeof(uint16_t));
+    *wpp = (uint16_t *)setByteArray(tif, *wpp, wp, n, sizeof(uint16_t));
 }
 
 void _TIFFsetLongArray(uint32_t **lpp, const uint32_t *lp, uint32_t n)
 {
-    setByteArray(NULL, (void **)lpp, lp, n, sizeof(uint32_t));
+    *lpp = (uint32_t *)setByteArray(NULL, *lpp, lp, n, sizeof(uint32_t));
 }
 void _TIFFsetLongArrayExt(TIFF *tif, uint32_t **lpp, const uint32_t *lp,
                           uint32_t n)
 {
-    setByteArray(tif, (void **)lpp, lp, n, sizeof(uint32_t));
+    *lpp = (uint32_t *)setByteArray(tif, *lpp, lp, n, sizeof(uint32_t));
 }
 
+/**
+ * @brief Replace an owned 64-bit integer array with a copy.
+ * @ingroup libtiff_private_memory
+ *
+ * Delegates to setByteArray() with its destructive replacement, checked-
+ * product, ownership, and diagnostic rules. Allocation failure loses the old
+ * allocation and leaves a NULL result slot. Returns no status.
+ *
+ * @param[in,out] tif Matching live accounting handle, or NULL.
+ * @param[in,out] lpp Non-NULL owned-allocation slot; replaced after copying.
+ * @param[in] lp Readable source, or NULL to clear; may point into the old
+ * allocation.
+ * @param[in] n Number of uint64_t elements.
+ */
 static void _TIFFsetLong8Array(TIFF *tif, uint64_t **lpp, const uint64_t *lp,
                                uint32_t n)
 {
-    setByteArray(tif, (void **)lpp, lp, n, sizeof(uint64_t));
+    *lpp = (uint64_t *)setByteArray(tif, *lpp, lp, n, sizeof(uint64_t));
 }
 
 void _TIFFsetFloatArray(float **fpp, const float *fp, uint32_t n)
 {
-    setByteArray(NULL, (void **)fpp, fp, n, sizeof(float));
+    *fpp = (float *)setByteArray(NULL, *fpp, fp, n, sizeof(float));
 }
 void _TIFFsetFloatArrayExt(TIFF *tif, float **fpp, const float *fp, uint32_t n)
 {
-    setByteArray(tif, (void **)fpp, fp, n, sizeof(float));
+    *fpp = (float *)setByteArray(tif, *fpp, fp, n, sizeof(float));
 }
 
 void _TIFFsetDoubleArray(double **dpp, const double *dp, uint32_t n)
 {
-    setByteArray(NULL, (void **)dpp, dp, n, sizeof(double));
+    *dpp = (double *)setByteArray(NULL, *dpp, dp, n, sizeof(double));
 }
 void _TIFFsetDoubleArrayExt(TIFF *tif, double **dpp, const double *dp,
                             uint32_t n)
 {
-    setByteArray(tif, (void **)dpp, dp, n, sizeof(double));
+    *dpp = (double *)setByteArray(tif, *dpp, dp, n, sizeof(double));
 }
 
+/**
+ * @brief Replace an owned double array with one repeated value.
+ * @ingroup libtiff_private_memory
+ *
+ * Frees the previous allocation before attempting the new one. The size
+ * multiplication is not overflow-checked here: callers must satisfy the
+ * representability precondition. Zero count or allocation failure leaves
+ * *vpp NULL and discards old data. Returns no status; only allocator policy
+ * diagnostics may be emitted. Release the replacement with the matching
+ * _TIFFfreeExt() context.
+ *
+ * @param[in,out] tif Matching live accounting handle, or NULL.
+ * @param[in,out] vpp Non-NULL owner slot for a matching double array or
+ * NULL.
+ * @param[in] value Value to assign to every new element.
+ * @param[in] nmemb Element count; its conversion and byte product must fit
+ * tmsize_t.
+ */
 static void setDoubleArrayOneValue(TIFF *tif, double **vpp, double value,
                                    size_t nmemb)
 {
-    if (*vpp)
-        _TIFFfreeExt(tif, *vpp);
-    *vpp = (double *)_TIFFmallocExt(tif,
-                                    (tmsize_t)nmemb * (tmsize_t)sizeof(double));
+    tmsize_t bytes;
+
     if (*vpp)
     {
-        while (nmemb--)
-            ((double *)*vpp)[nmemb] = value;
+        _TIFFfreeExt(tif, *vpp);
     }
+    /* Size the allocation in the same checked way as setByteArray(). */
+    bytes = _TIFFMultiplySSize(NULL, (tmsize_t)nmemb, (tmsize_t)sizeof(double),
+                               NULL);
+    *vpp = bytes ? (double *)_TIFFmallocExt(tif, bytes) : NULL;
+    if (*vpp)
+    {
+        while (nmemb > 0)
+        {
+            nmemb--;
+            (*vpp)[nmemb] = value;
+        }
+    }
+}
+
+/**
+ * @brief Install a short array together with the number of elements it holds.
+ * @ingroup libtiff_private_memory
+ *
+ * The count is the only record the library keeps of the length of the array,
+ * so it is written here and nowhere else, and is cleared whenever the array
+ * is not installed.
+ *
+ * @param[in,out] tif Directory handle owning the allocation.
+ * @param[in,out] wpp Owner slot for the array.
+ * @param[out] countp Recorded length that belongs to @p wpp.
+ * @param[in] wp Readable source of @p n entries.
+ * @param[in] n Number of entries to copy.
+ * @return Nonzero on success, zero if the array could not be allocated.
+ */
+static int setShortArrayWithCount(TIFF *tif, uint16_t **wpp, uint32_t *countp,
+                                  const uint16_t *wp, uint32_t n)
+{
+    _TIFFsetShortArrayExt(tif, wpp, wp, n);
+    if (*wpp == NULL)
+    {
+        *countp = 0;
+        return 0;
+    }
+    *countp = n;
+    return 1;
+}
+
+/**
+ * @brief Drop a ColorMap that no longer describes the directory it belongs
+ * to.
+ * @ingroup libtiff_private_tag_access
+ *
+ * Releases every plane, clears the recorded length and capacity with them,
+ * and unsets FIELD_COLORMAP.  Safe to call when nothing is installed.
+ *
+ * @param[in,out] tif Directory handle owning the planes.
+ */
+static void cancelColorMap(TIFF *tif)
+{
+    TIFFDirectory *td = &tif->tif_dir;
+    int i;
+
+    for (i = 0; i < 3; i++)
+    {
+        if (td->td_colormap[i] != NULL)
+        {
+            _TIFFfreeExt(tif, td->td_colormap[i]);
+            td->td_colormap[i] = NULL;
+        }
+    }
+    td->td_colormap_count = 0;
+    td->td_colormap_alloc = 0;
+    TIFFClrFieldBit(tif, FIELD_COLORMAP);
+}
+
+/**
+ * @brief Drop a TransferFunction that no longer describes the directory it
+ * belongs to.
+ * @ingroup libtiff_private_tag_access
+ *
+ * Releases every curve, clears the recorded length with them, and unsets
+ * FIELD_TRANSFERFUNCTION.  Safe to call when nothing is installed.
+ *
+ * @param[in,out] tif Directory handle owning the curves.
+ */
+static void cancelTransferFunction(TIFF *tif)
+{
+    TIFFDirectory *td = &tif->tif_dir;
+    int i;
+
+    for (i = 0; i < 3; i++)
+    {
+        if (td->td_transferfunction[i] != NULL)
+        {
+            _TIFFfreeExt(tif, td->td_transferfunction[i]);
+            td->td_transferfunction[i] = NULL;
+        }
+    }
+    td->td_transferfunction_count = 0;
+    TIFFClrFieldBit(tif, FIELD_TRANSFERFUNCTION);
+}
+
+/**
+ * @brief Install the ColorMap arrays.
+ * @ingroup libtiff_private_tag_access
+ *
+ * All three planes hold @p count entries and are installed as a unit, so
+ * that the length of the ColorMap never has to be derived from BitsPerSample
+ * again.  A missing plane is rejected here rather than left as a NULL
+ * pointer for TIFFWriteDirectory() to dereference.  @p count is recorded as
+ * both the length and the capacity of the planes.
+ *
+ * @param[in,out] tif Directory handle receiving the ColorMap.
+ * @param[in] ap Argument list positioned at three uint16_t arrays.
+ * @param[in] count Number of entries in each plane.
+ * @return Nonzero on success, zero if a plane is missing or cannot be
+ * allocated.
+ */
+static int setColorMap(TIFF *tif, va_list ap, uint32_t count)
+{
+    TIFFDirectory *td = &tif->tif_dir;
+    static const char module[] = "setColorMap";
+    uint16_t *cm[3];
+    int i;
+
+    for (i = 0; i < 3; i++)
+    {
+        cm[i] = va_arg(ap, uint16_t *);
+        if (cm[i] == NULL) /* typically missing param */
+        {
+            TIFFErrorExtR(tif, module,
+                          "%s: ColorMap requires three arrays of %" PRIu32
+                          " values each",
+                          tif->tif_name, count);
+            return 0; /* nothing installed yet, leave the old value alone */
+        }
+    }
+    for (i = 0; i < 3; i++)
+    {
+        if (!setShortArrayWithCount(tif, &td->td_colormap[i],
+                                    &td->td_colormap_count, cm[i], count))
+        {
+            cancelColorMap(tif);
+            return 0;
+        }
+    }
+    td->td_colormap_alloc = count;
+    return 1;
+}
+
+/**
+ * @brief Install the TransferFunction curves.
+ * @ingroup libtiff_private_tag_access
+ *
+ * Depending on SamplesPerPixel and ExtraSamples either one or three curves
+ * of @p count entries are expected.  As for the ColorMap, the curves and the
+ * count they were allocated for are installed as a unit, and a missing curve
+ * is rejected before any of them is installed.
+ *
+ * @param[in,out] tif Directory handle receiving the curves.
+ * @param[in] ap Argument list positioned at one or three uint16_t arrays.
+ * @param[in] count Number of entries in each curve.
+ * @return Nonzero on success, zero if a curve is missing or cannot be
+ * allocated.
+ */
+static int setTransferFunction(TIFF *tif, va_list ap, uint32_t count)
+{
+    TIFFDirectory *td = &tif->tif_dir;
+    static const char module[] = "setTransferFunction";
+    uint16_t *tf[3];
+    uint32_t i;
+    uint32_t v;
+
+    v = (td->td_samplesperpixel - td->td_extrasamples) > 1 ? 3 : 1;
+    for (i = 0; i < v; i++)
+    {
+        tf[i] = va_arg(ap, uint16_t *);
+        if (tf[i] == NULL) /* typically missing param */
+        {
+            TIFFErrorExtR(tif, module,
+                          "%s: TransferFunction requires %" PRIu32
+                          " curves of %" PRIu32 " values each",
+                          tif->tif_name, v, count);
+            return 0; /* nothing installed yet, leave the old value alone */
+        }
+    }
+    for (i = 0; i < v; i++)
+    {
+        if (!setShortArrayWithCount(tif, &td->td_transferfunction[i],
+                                    &td->td_transferfunction_count, tf[i],
+                                    count))
+        {
+            cancelTransferFunction(tif);
+            return 0;
+        }
+    }
+    return 1;
 }
 
 /*
  * Install extra samples information.
+ */
+/**
+ * @def EXTRASAMPLE_COREL_UNASSALPHA
+ * @brief Recognise Corel's nonstandard unassociated-alpha code.
+ * @ingroup libtiff_private_tag_access
+ *
+ * setExtraSamples() repairs this value in the caller's array before copying
+ * it.
+ */
+
+/**
+ * @brief Validate and install extra-sample interpretations.
+ * @ingroup libtiff_private_tag_access
+ *
+ * Reads promoted count and a mutable uint16_t array. Converts Corel value
+ * 999 to unassociated alpha in caller storage, even before a later element
+ * might fail. If the change makes a previously single-channel
+ * TransferFunction require three channels, warns and cancels it: every
+ * curve is freed, the recorded length is cleared, and FIELD_TRANSFERFUNCTION
+ * is unset. Replaces the owned
+ * sample-info copy destructively; copy allocation failure is not reflected in
+ * the return value.
+ *
+ * @param[in,out] tif Non-NULL live TIFF handle; accessed without internal
+ * locking.
+ * @param[in,out] ap Borrowed list containing promoted count and mutable
+ * array pointer.
+ * @param[out] v Non-NULL slot receiving the truncated uint16_t count for
+ * the caller diagnostic.
+ * @return One after accepted values/copy attempt; zero for excessive count,
+ * missing nonempty array, or invalid interpretation. Earlier repairs are
+ * retained.
  */
 static int setExtraSamples(TIFF *tif, va_list ap, uint32_t *v)
 {
@@ -147,10 +465,14 @@ static int setExtraSamples(TIFF *tif, va_list ap, uint32_t *v)
 
     *v = (uint16_t)va_arg(ap, uint16_vap);
     if ((uint16_t)*v > td->td_samplesperpixel)
+    {
         return 0;
+    }
     va = va_arg(ap, uint16_t *);
     if (*v > 0 && va == NULL) /* typically missing param */
+    {
         return 0;
+    }
     for (i = 0; i < *v; i++)
     {
         if (va[i] > EXTRASAMPLE_UNASSALPHA)
@@ -162,9 +484,13 @@ static int setExtraSamples(TIFF *tif, va_list ap, uint32_t *v)
              * files:
              */
             if (va[i] == EXTRASAMPLE_COREL_UNASSALPHA)
+            {
                 va[i] = EXTRASAMPLE_UNASSALPHA;
+            }
             else
+            {
                 return 0;
+            }
         }
     }
 
@@ -176,9 +502,7 @@ static int setExtraSamples(TIFF *tif, va_list ap, uint32_t *v)
                         "ExtraSamples tag value is changing, "
                         "but TransferFunction was read with a different value. "
                         "Canceling it");
-        TIFFClrFieldBit(tif, FIELD_TRANSFERFUNCTION);
-        _TIFFfreeExt(tif, td->td_transferfunction[0]);
-        td->td_transferfunction[0] = NULL;
+        cancelTransferFunction(tif);
     }
 
     td->td_extrasamples = (uint16_t)*v;
@@ -191,6 +515,22 @@ static int setExtraSamples(TIFF *tif, va_list ap, uint32_t *v)
 /*
  * Count ink names separated by \0.  Returns
  * zero if the ink names are not as expected.
+ */
+/**
+ * @brief Count terminated ink names within a byte extent.
+ * @ingroup libtiff_private_tag_access
+ *
+ * Scans without copying or taking ownership. Every component must end
+ * within the extent. Uses a uint16_t counter, so callers must keep the
+ * number of names representable.
+ *
+ * @param[in] tif Non-NULL handle; used only for its name and to dispatch
+ * the diagnostic.
+ * @param[in] slen Byte extent of s; zero is reported as invalid.
+ * @param[in] s Readable borrowed sequence of null-terminated names spanning
+ * slen bytes.
+ * @return Number of names, or zero with a diagnostic for zero length or an
+ * unterminated final name.
  */
 static uint16_t countInkNamesString(TIFF *tif, uint32_t slen, const char *s)
 {
@@ -206,7 +546,9 @@ static uint16_t countInkNamesString(TIFF *tif, uint32_t slen, const char *s)
             {
             }
             if (cp >= ep)
+            {
                 goto bad;
+            }
             cp++; /* skip \0 */
             i++;
         } while (cp < ep);
@@ -220,6 +562,67 @@ bad:
     return (0);
 }
 
+/**
+ * @brief Remove a custom tag entry whose value could not be set.
+ * @ingroup libtiff_private_tag_access
+ *
+ * Keeping such an entry would leave a non-zero count with a NULL value,
+ * which the getters and the directory writer treat as a valid field.
+ * Shifts later entries down by one and decrements the entry count, without
+ * shrinking the array. Does not free the entry's value, which the caller
+ * must already have released or detached, and does not change field bits.
+ *
+ * @param[in,out] td Directory whose custom-value array holds entry i.
+ * @param[in] i Index of the entry to remove, from zero to
+ * td_customValueCount - 1.
+ */
+static void removeCustomValue(TIFFDirectory *td, int i)
+{
+    for (; i < td->td_customValueCount - 1; i++)
+    {
+        td->td_customValues[i] = td->td_customValues[i + 1];
+    }
+    td->td_customValueCount--;
+}
+
+/**
+ * @brief Implement core and generic custom-tag storage.
+ * @ingroup libtiff_private_tag_access
+ *
+ * See @ref tag_arguments for exact promoted values, counts, array lengths,
+ * and exceptions. Changes update memory and dirty/field bits; file-
+ * directory persistence requires a later write/flush. An unregistered tag
+ * returns zero silently (and without va_end); registration and mutability
+ * are diagnosed by OkToChangeTag() in TIFFVSetField(), not here. Codec
+ * selection may clean up and
+ * reinitialise codec state. Core setters copy arrays/strings without taking
+ * ownership, but ExtraSamples may repair a caller element in place.
+ * Replacement copies the new value before releasing the old one, so input
+ * may alias the stored value it replaces. Failure can discard old values or
+ * alter codec/related tags; there is no rollback. A changed BitsPerSample
+ * sets the recorded length of a set ColorMap when the new length fits the
+ * allocated planes (so narrowing and widening again restores the entries),
+ * and otherwise cancels it with a warning; it always cancels a set
+ * TransferFunction with a warning. ColorMap and TransferFunction reject a
+ * NULL array before replacing anything, and report a copy failure after
+ * discarding the whole table. A custom tag whose new
+ * value cannot be stored is removed from the directory, together with any
+ * previous value, rather than left as an entry without a value. Some void
+ * array-copy helpers lose data on allocation failure of a core tag without
+ * changing the setter's success result. Diagnostics and
+ * errno alone do not establish success. The caller must already have passed
+ * OkToChangeTag(); codec overrides normally delegate here.
+ *
+ * @param[in,out] tif Non-NULL live TIFF handle; accessed without internal
+ * locking.
+ * @param[in] tag Registered core/custom tag number.
+ * @param[in,out] ap Borrowed promoted value list; see @ref tag_arguments.
+ * The helper traverses the supplied list and calls va_end(ap) on its
+ * normal and value-error exit paths, but not on the early unregistered-tag
+ * return; pass a dedicated copy when retaining another traversal.
+ * @return One when accepted, zero on detected failure; unchecked copy
+ * failures may still return one.
+ */
 static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
 {
     static const char module[] = "_TIFFVSetField";
@@ -229,10 +632,13 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
     uint32_t v32, v;
     double dblval;
     char *s;
+    void *old_custom_value = NULL;
     const TIFFField *fip = TIFFFindField(tif, tag, TIFF_ANY);
     uint32_t standard_tag = tag;
     if (fip == NULL) /* cannot happen since OkToChangeTag() already checks it */
+    {
         return 0;
+    }
     /*
      * We want to force the custom code to be used for custom
      * fields even if the tag happens to match a well known
@@ -256,7 +662,63 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
             td->td_imagelength = (uint32_t)va_arg(ap, uint32_t);
             break;
         case TIFFTAG_BITSPERSAMPLE:
-            td->td_bitspersample = (uint16_t)va_arg(ap, uint16_vap);
+            v = (uint16_t)va_arg(ap, uint16_vap);
+            /*
+             * ColorMap and TransferFunction were allocated with
+             * 2**BitsPerSample entries per plane, for the BitsPerSample in
+             * effect when they were set.  A ColorMap keeps those planes for
+             * any BitsPerSample they are still long enough for, as below;
+             * beyond that capacity, and for the TransferFunction on any
+             * change, the tag would be the wrong length for the directory
+             * it describes, so cancel it, as SamplesPerPixel already does
+             * for SMinSampleValue and SMaxSampleValue (see
+             * http://bugzilla.maptools.org/show_bug.cgi?id=2500), and as
+             * SamplesPerPixel and ExtraSamples already do for the number of
+             * TransferFunction curves (see
+             * http://bugzilla.maptools.org/show_bug.cgi?id=2820).
+             *
+             * Only a tag the caller actually set is cancelled: the default
+             * TransferFunction built by TIFFGetFieldDefaulted() does not set
+             * FIELD_TRANSFERFUNCTION and is not the caller's to lose.
+             */
+            if (v != td->td_bitspersample)
+            {
+                if (TIFFFieldSet(tif, FIELD_COLORMAP))
+                {
+                    /*
+                     * A BitsPerSample that needs no more entries than are
+                     * allocated leaves planes that still describe the
+                     * directory, so only the recorded length has to follow.
+                     * The capacity is kept, so narrowing and then widening
+                     * again restores the original entries.  Discarding the
+                     * planes would write a Palette image with no ColorMap,
+                     * which cannot be read back.
+                     */
+                    uint64_t newcount = v < 32 ? (uint64_t)1 << v : 0;
+
+                    if (newcount != 0 && newcount <= td->td_colormap_alloc)
+                    {
+                        td->td_colormap_count = (uint32_t)newcount;
+                    }
+                    else
+                    {
+                        TIFFWarningExtR(tif, module,
+                                        "BitsPerSample tag value is changing, "
+                                        "but ColorMap was read with a "
+                                        "different value. Canceling it");
+                        cancelColorMap(tif);
+                    }
+                }
+                if (TIFFFieldSet(tif, FIELD_TRANSFERFUNCTION))
+                {
+                    TIFFWarningExtR(tif, module,
+                                    "BitsPerSample tag value is changing, "
+                                    "but TransferFunction was read with a "
+                                    "different value. Canceling it");
+                    cancelTransferFunction(tif);
+                }
+            }
+            td->td_bitspersample = (uint16_t)v;
             /*
              * If the data require post-decoding processing to byte-swap
              * samples, set it up here.  Note that since tags are required
@@ -267,17 +729,26 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
             if (tif->tif_flags & TIFF_SWAB)
             {
                 if (td->td_bitspersample == 8)
+                {
                     tif->tif_postdecode = _TIFFNoPostDecode;
+                }
                 else if (td->td_bitspersample == 16)
+                {
                     tif->tif_postdecode = _TIFFSwab16BitData;
+                }
                 else if (td->td_bitspersample == 24)
+                {
                     tif->tif_postdecode = _TIFFSwab24BitData;
+                }
                 else if (td->td_bitspersample == 32)
+                {
                     tif->tif_postdecode = _TIFFSwab32BitData;
-                else if (td->td_bitspersample == 64)
+                }
+                else if (td->td_bitspersample == 64 ||
+                         td->td_bitspersample == 128) /* two 64's */
+                {
                     tif->tif_postdecode = _TIFFSwab64BitData;
-                else if (td->td_bitspersample == 128) /* two 64's */
-                    tif->tif_postdecode = _TIFFSwab64BitData;
+                }
             }
             break;
         case TIFFTAG_COMPRESSION:
@@ -290,17 +761,33 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
             if (TIFFFieldSet(tif, FIELD_COMPRESSION))
             {
                 if ((uint32_t)td->td_compression == v)
+                {
                     break;
+                }
                 (*tif->tif_cleanup)(tif);
                 tif->tif_flags &= ~TIFF_CODERSETUP;
+                /*
+                 * The previous codec's private tags went with its state.
+                 * Forget their field bits, which the new codec may use for
+                 * different tags.
+                 */
+                for (int bit = FIELD_CODEC; bit <= FIELD_LAST; bit++)
+                {
+                    TIFFClrFieldBit(tif, bit);
+                }
             }
             /*
              * Setup new compression routine state.
              */
-            if ((status = TIFFSetCompressionScheme(tif, (int)v)) != 0)
+            status = TIFFSetCompressionScheme(tif, (int)v);
+            if (status != 0)
+            {
                 td->td_compression = (uint16_t)v;
+            }
             else
+            {
                 status = 0;
+            }
             break;
         case TIFFTAG_PHOTOMETRIC:
             td->td_photometric = (uint16_t)va_arg(ap, uint16_vap);
@@ -311,20 +798,28 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
         case TIFFTAG_FILLORDER:
             v = (uint16_t)va_arg(ap, uint16_vap);
             if (v != FILLORDER_LSB2MSB && v != FILLORDER_MSB2LSB)
+            {
                 goto badvalue;
+            }
             td->td_fillorder = (uint16_t)v;
             break;
         case TIFFTAG_ORIENTATION:
             v = (uint16_t)va_arg(ap, uint16_vap);
             if (v < ORIENTATION_TOPLEFT || ORIENTATION_LEFTBOT < v)
+            {
                 goto badvalue;
+            }
             else
+            {
                 td->td_orientation = (uint16_t)v;
+            }
             break;
         case TIFFTAG_SAMPLESPERPIXEL:
             v = (uint16_t)va_arg(ap, uint16_vap);
             if (v == 0)
+            {
                 goto badvalue;
+            }
             if (v != td->td_samplesperpixel)
             {
                 /* See http://bugzilla.maptools.org/show_bug.cgi?id=2500 */
@@ -359,9 +854,7 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
                                     "SamplesPerPixel tag value is changing, "
                                     "but TransferFunction was read with a "
                                     "different value. Canceling it");
-                    TIFFClrFieldBit(tif, FIELD_TRANSFERFUNCTION);
-                    _TIFFfreeExt(tif, td->td_transferfunction[0]);
-                    td->td_transferfunction[0] = NULL;
+                    cancelTransferFunction(tif);
                 }
             }
             td->td_samplesperpixel = (uint16_t)v;
@@ -369,7 +862,9 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
         case TIFFTAG_ROWSPERSTRIP:
             v32 = (uint32_t)va_arg(ap, uint32_t);
             if (v32 == 0)
+            {
                 goto badvalue32;
+            }
             td->td_rowsperstrip = v32;
             if (!TIFFFieldSet(tif, FIELD_TILEDIMENSIONS))
             {
@@ -385,40 +880,54 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
             break;
         case TIFFTAG_SMINSAMPLEVALUE:
             if (tif->tif_flags & TIFF_PERSAMPLE)
+            {
                 _TIFFsetDoubleArrayExt(tif, &td->td_sminsamplevalue,
                                        va_arg(ap, double *),
                                        td->td_samplesperpixel);
+            }
             else
+            {
                 setDoubleArrayOneValue(tif, &td->td_sminsamplevalue,
                                        va_arg(ap, double),
                                        td->td_samplesperpixel);
+            }
             break;
         case TIFFTAG_SMAXSAMPLEVALUE:
             if (tif->tif_flags & TIFF_PERSAMPLE)
+            {
                 _TIFFsetDoubleArrayExt(tif, &td->td_smaxsamplevalue,
                                        va_arg(ap, double *),
                                        td->td_samplesperpixel);
+            }
             else
+            {
                 setDoubleArrayOneValue(tif, &td->td_smaxsamplevalue,
                                        va_arg(ap, double),
                                        td->td_samplesperpixel);
+            }
             break;
         case TIFFTAG_XRESOLUTION:
             dblval = va_arg(ap, double);
             if (isnan(dblval) || dblval < 0)
+            {
                 goto badvaluedouble;
+            }
             td->td_xresolution = _TIFFClampDoubleToFloat(dblval);
             break;
         case TIFFTAG_YRESOLUTION:
             dblval = va_arg(ap, double);
             if (isnan(dblval) || dblval < 0)
+            {
                 goto badvaluedouble;
+            }
             td->td_yresolution = _TIFFClampDoubleToFloat(dblval);
             break;
         case TIFFTAG_PLANARCONFIG:
             v = (uint16_t)va_arg(ap, uint16_vap);
             if (v != PLANARCONFIG_CONTIG && v != PLANARCONFIG_SEPARATE)
+            {
                 goto badvalue;
+            }
             td->td_planarconfig = (uint16_t)v;
             break;
         case TIFFTAG_XPOSITION:
@@ -430,7 +939,9 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
         case TIFFTAG_RESOLUTIONUNIT:
             v = (uint16_t)va_arg(ap, uint16_vap);
             if (v < RESUNIT_NONE || RESUNIT_CENTIMETER < v)
+            {
                 goto badvalue;
+            }
             td->td_resolutionunit = (uint16_t)v;
             break;
         case TIFFTAG_PAGENUMBER:
@@ -448,16 +959,16 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
                 goto badvalue;
             }
             v32 = 1U << td->td_bitspersample;
-            _TIFFsetShortArrayExt(tif, &td->td_colormap[0],
-                                  va_arg(ap, uint16_t *), v32);
-            _TIFFsetShortArrayExt(tif, &td->td_colormap[1],
-                                  va_arg(ap, uint16_t *), v32);
-            _TIFFsetShortArrayExt(tif, &td->td_colormap[2],
-                                  va_arg(ap, uint16_t *), v32);
+            if (!setColorMap(tif, ap, v32))
+            {
+                status = 0;
+            }
             break;
         case TIFFTAG_EXTRASAMPLES:
             if (!setExtraSamples(tif, ap, &v))
+            {
                 goto badvalue;
+            }
             break;
         case TIFFTAG_MATTEING:
             td->td_extrasamples = (((uint16_t)va_arg(ap, uint16_vap)) != 0);
@@ -472,10 +983,13 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
             if (v32 % 16)
             {
                 if (tif->tif_mode != O_RDONLY)
+                {
                     goto badvalue32;
-                TIFFWarningExtR(
-                    tif, tif->tif_name,
-                    "Nonstandard tile width %" PRIu32 ", convert file", v32);
+                }
+                TIFFWarningExtR(tif, module,
+                                "%s: Nonstandard tile width %" PRIu32
+                                ", convert file",
+                                tif->tif_name, v32);
             }
             td->td_tilewidth = v32;
             tif->tif_flags |= TIFF_ISTILED;
@@ -485,10 +999,13 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
             if (v32 % 16)
             {
                 if (tif->tif_mode != O_RDONLY)
+                {
                     goto badvalue32;
-                TIFFWarningExtR(
-                    tif, tif->tif_name,
-                    "Nonstandard tile length %" PRIu32 ", convert file", v32);
+                }
+                TIFFWarningExtR(tif, module,
+                                "%s: Nonstandard tile length %" PRIu32
+                                ", convert file",
+                                tif->tif_name, v32);
             }
             td->td_tilelength = v32;
             tif->tif_flags |= TIFF_ISTILED;
@@ -496,7 +1013,9 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
         case TIFFTAG_TILEDEPTH:
             v32 = (uint32_t)va_arg(ap, uint32_t);
             if (v32 == 0)
+            {
                 goto badvalue32;
+            }
             td->td_tiledepth = v32;
             break;
         case TIFFTAG_DATATYPE:
@@ -523,19 +1042,25 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
         case TIFFTAG_SAMPLEFORMAT:
             v = (uint16_t)va_arg(ap, uint16_vap);
             if (v < SAMPLEFORMAT_UINT || SAMPLEFORMAT_COMPLEXIEEEFP < v)
+            {
                 goto badvalue;
+            }
             td->td_sampleformat = (uint16_t)v;
 
             /*  Try to fix up the SWAB function for complex data. */
             if (td->td_sampleformat == SAMPLEFORMAT_COMPLEXINT &&
                 td->td_bitspersample == 32 &&
                 tif->tif_postdecode == _TIFFSwab32BitData)
+            {
                 tif->tif_postdecode = _TIFFSwab16BitData;
+            }
             else if ((td->td_sampleformat == SAMPLEFORMAT_COMPLEXINT ||
                       td->td_sampleformat == SAMPLEFORMAT_COMPLEXIEEEFP) &&
                      td->td_bitspersample == 64 &&
                      tif->tif_postdecode == _TIFFSwab64BitData)
+            {
                 tif->tif_postdecode = _TIFFSwab32BitData;
+            }
             break;
         case TIFFTAG_IMAGEDEPTH:
             td->td_imagedepth = (uint32_t)va_arg(ap, uint32_t);
@@ -563,21 +1088,16 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
             td->td_ycbcrsubsampling[1] = (uint16_t)va_arg(ap, uint16_vap);
             break;
         case TIFFTAG_TRANSFERFUNCTION:
-        {
-            uint32_t i;
-            uint32_t count;
             if (td->td_bitspersample >= 32)
             {
                 v = td->td_bitspersample;
                 goto badvalue;
             }
-            count = 1U << td->td_bitspersample;
-            v = (td->td_samplesperpixel - td->td_extrasamples) > 1 ? 3 : 1;
-            for (i = 0; i < v; i++)
-                _TIFFsetShortArrayExt(tif, &td->td_transferfunction[i],
-                                      va_arg(ap, uint16_t *), count);
+            if (!setTransferFunction(tif, ap, 1U << td->td_bitspersample))
+            {
+                status = 0;
+            }
             break;
-        }
         case TIFFTAG_REFERENCEBLACKWHITE:
             /* XXX should check for null range */
             _TIFFsetFloatArrayExt(tif, &td->td_refblackwhite,
@@ -671,9 +1191,13 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
         case TIFFTAG_PERSAMPLE:
             v = (uint16_t)va_arg(ap, uint16_vap);
             if (v == PERSAMPLE_MULTI)
+            {
                 tif->tif_flags |= TIFF_PERSAMPLE;
+            }
             else
+            {
                 tif->tif_flags &= ~TIFF_PERSAMPLE;
+            }
             break;
         default:
         {
@@ -721,11 +1245,8 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
                 if (td->td_customValues[iCustom].info->field_tag == tag)
                 {
                     tv = td->td_customValues + iCustom;
-                    if (tv->value != NULL)
-                    {
-                        _TIFFfreeExt(tif, tv->value);
-                        tv->value = NULL;
-                    }
+                    old_custom_value = tv->value;
+                    tv->value = NULL;
                     break;
                 }
             }
@@ -737,10 +1258,18 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
             {
                 TIFFTagValue *new_customValues;
 
+                const tmsize_t new_custom_count =
+                    (tmsize_t)td->td_customValueCount + 1;
+                const tmsize_t custom_values_size =
+                    _TIFFMultiplySSize(tif, (tmsize_t)sizeof(TIFFTagValue),
+                                       new_custom_count, module);
+                if (custom_values_size == 0)
+                {
+                    status = 0;
+                    goto end;
+                }
                 new_customValues = (TIFFTagValue *)_TIFFreallocExt(
-                    tif, td->td_customValues,
-                    (tmsize_t)(sizeof(TIFFTagValue) *
-                               (size_t)(td->td_customValueCount + 1)));
+                    tif, td->td_customValues, custom_values_size);
                 if (!new_customValues)
                 {
                     TIFFErrorExtR(tif, module,
@@ -766,11 +1295,20 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
             /*--: Rational2Double: For Rationals evaluate "set_get_field_type"
              * to determine internal storage size. */
             tv_size = TIFFFieldSetGetSize(fip);
+            /* Fields with no set/get type are stored at field type width. */
+            if (fip->set_get_field_type == TIFF_SETGET_UNDEFINED &&
+                fip->field_type != TIFF_RATIONAL &&
+                fip->field_type != TIFF_SRATIONAL &&
+                TIFFDataWidth(fip->field_type) > tv_size)
+            {
+                tv_size = TIFFDataWidth(fip->field_type);
+            }
             if (tv_size == 0)
             {
                 status = 0;
                 TIFFErrorExtR(tif, module, "%s: Bad field type %u for \"%s\"",
                               tif->tif_name, fip->field_type, fip->field_name);
+                removeCustomValue(td, iCustom);
                 goto end;
             }
 
@@ -795,29 +1333,46 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
                                       "%s: Too long string value for \"%s\". "
                                       "Maximum supported is 2147483647 bytes",
                                       tif->tif_name, fip->field_name);
+                        removeCustomValue(td, iCustom);
                         goto end;
                     }
                     ma = (uint32_t)len;
                 }
                 tv->count = (int)ma;
-                setByteArray(tif, &tv->value, mb, ma, 1);
+                tv->value = setByteArray(tif, tv->value, mb, ma, 1);
+                if (!tv->value && ma != 0)
+                {
+                    removeCustomValue(td, iCustom);
+                    status = 0;
+                    goto end;
+                }
             }
             else
             {
                 if (fip->field_passcount)
                 {
                     if (fip->field_writecount == TIFF_VARIABLE2)
+                    {
                         tv->count = (int)va_arg(ap, uint32_t);
+                    }
                     else
+                    {
                         tv->count = va_arg(ap, int);
+                    }
                 }
                 else if (fip->field_writecount == TIFF_VARIABLE ||
                          fip->field_writecount == TIFF_VARIABLE2)
+                {
                     tv->count = 1;
+                }
                 else if (fip->field_writecount == TIFF_SPP)
+                {
                     tv->count = td->td_samplesperpixel;
+                }
                 else
+                {
                     tv->count = fip->field_writecount;
+                }
 
                 if (tv->count == 0)
                 {
@@ -834,6 +1389,7 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
                                              "custom tag binary object");
                 if (!tv->value)
                 {
+                    removeCustomValue(td, iCustom);
                     status = 0;
                     goto end;
                 }
@@ -858,14 +1414,22 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
                 {
                     /*--: Rational2Double: For Rationals tv_size is set above to
                      * 4 or 8 according to fip->set_get_field_type! */
+                    /* The size must be computed in tmsize_t: tv->count and
+                     * tv_size are int, and their int product can overflow
+                     * (and wrap to a bogus memcpy size) for counts that
+                     * _TIFFCheckMalloc() above accepted, since it allows
+                     * sizes up to TIFF_TMSIZE_T_MAX. */
                     _TIFFmemcpy(tv->value, va_arg(ap, void *),
-                                tv->count * tv_size);
+                                (tmsize_t)tv->count * (tmsize_t)tv_size);
                     /* Test here for too big values for LONG8, IFD8, SLONG8 in
                      * ClassicTIFF and delete custom field from custom list */
                     if (!(tif->tif_flags & TIFF_BIGTIFF))
                     {
+                        /* TIFF_IFD fields have 64-bit storage, like TIFF_IFD8,
+                         * when their set_field_type is IFD8. */
                         if (tv->info->field_type == TIFF_LONG8 ||
-                            tv->info->field_type == TIFF_IFD8)
+                            tv->info->field_type == TIFF_IFD8 ||
+                            (tv->info->field_type == TIFF_IFD && tv_size == 8))
                         {
                             uint64_t *pui64 = (uint64_t *)tv->value;
                             for (int i = 0; i < tv->count; i++)
@@ -881,7 +1445,9 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
                                         tif->tif_name,
                                         (tv->info->field_type == TIFF_LONG8
                                              ? "LONG8"
-                                             : "IFD8"),
+                                         : tv->info->field_type == TIFF_IFD8
+                                             ? "IFD8"
+                                             : "IFD"),
                                         pui64[i], i, fip->field_name, tag);
                                     goto badvalueifd8long8;
                                 }
@@ -942,12 +1508,39 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
                         }
                         break;
                         case TIFF_LONG:
-                        case TIFF_IFD:
                         {
                             uint32_t v2 = va_arg(ap, uint32_t);
                             _TIFFmemcpy(val, &v2, tv_size);
                         }
                         break;
+                        case TIFF_IFD:
+                            /* The argument has the storage type given by
+                             * set_field_type: uint64_t for TIFF_SETGET_IFD8,
+                             * which TIFFMergeFieldInfo() and anonymous fields
+                             * use, and uint32_t otherwise. */
+                            if (tv_size == 8)
+                            {
+                                uint64_t v2 = va_arg(ap, uint64_t);
+                                if (!(tif->tif_flags & TIFF_BIGTIFF) &&
+                                    (v2 > 0xffffffffu))
+                                {
+                                    TIFFErrorExtR(
+                                        tif, module,
+                                        "%s: Bad IFD value %" PRIu64
+                                        " for \"%s\" tag %u in ClassicTIFF. "
+                                        "Tag won't be written to file",
+                                        tif->tif_name, v2, fip->field_name,
+                                        tag);
+                                    goto badvalueifd8long8;
+                                }
+                                _TIFFmemcpy(val, &v2, tv_size);
+                            }
+                            else
+                            {
+                                uint32_t v2 = va_arg(ap, uint32_t);
+                                _TIFFmemcpy(val, &v2, tv_size);
+                            }
+                            break;
                         case TIFF_SLONG:
                         {
                             int32_t v2 = va_arg(ap, int32_t);
@@ -1046,17 +1639,28 @@ static int _TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
                     }
                 }
             }
+            if (old_custom_value)
+            {
+                _TIFFfreeExt(tif, old_custom_value);
+                old_custom_value = NULL;
+            }
         }
     }
     if (status)
     {
         const TIFFField *fip2 = TIFFFieldWithTag(tif, tag);
         if (fip2)
+        {
             TIFFSetFieldBit(tif, fip2->field_bit);
+        }
         tif->tif_flags |= TIFF_DIRTYDIRECT;
     }
 
 end:
+    if (old_custom_value)
+    {
+        _TIFFfreeExt(tif, old_custom_value);
+    }
     va_end(ap);
     return (status);
 badvalue:
@@ -1087,7 +1691,7 @@ badvalueifd8long8:
 {
     /* Error message issued already above. */
     TIFFTagValue *tv2 = NULL;
-    int iCustom2, iC2;
+    int iCustom2;
     /* Find the existing entry for this custom value. */
     for (iCustom2 = 0; iCustom2 < td->td_customValueCount; iCustom2++)
     {
@@ -1107,15 +1711,15 @@ badvalueifd8long8:
         }
         /* Shorten list and close gap in customValues list.
          * Re-allocation of td_customValues not necessary here. */
-        td->td_customValueCount--;
-        for (iC2 = iCustom2; iC2 < td->td_customValueCount; iC2++)
-        {
-            td->td_customValues[iC2] = td->td_customValues[iC2 + 1];
-        }
+        removeCustomValue(td, iCustom2);
     }
     else
     {
         assert(0);
+    }
+    if (old_custom_value)
+    {
+        _TIFFfreeExt(tif, old_custom_value);
     }
     va_end(ap);
 }
@@ -1130,6 +1734,20 @@ badvalueifd8long8:
  * Any other tag may not be altered once writing
  * has commenced, unless its value has no effect
  * on the format of the data that is written.
+ */
+/**
+ * @brief Check registration and tag mutability during writing.
+ * @ingroup libtiff_private_tag_access
+ *
+ * Looks up the descriptor and its ok-to-change flag, allowing ImageLength
+ * after writing begins. Unknown or immutable tags dispatch an error. No
+ * values are consumed, no ownership changes, and only the lookup cache
+ * changes.
+ *
+ * @param[in,out] tif Non-NULL live TIFF handle; accessed without internal
+ * locking.
+ * @param[in] tag Requested tag number.
+ * @return One if permitted, zero if unknown or immutable.
  */
 static int OkToChangeTag(TIFF *tif, uint32_t tag)
 {
@@ -1184,10 +1802,14 @@ int TIFFUnsetField(TIFF *tif, uint32_t tag)
     TIFFDirectory *td = &tif->tif_dir;
 
     if (!fip)
+    {
         return 0;
+    }
 
     if (fip->field_bit != FIELD_CUSTOM)
+    {
         TIFFClrFieldBit(tif, fip->field_bit);
+    }
     else
     {
         TIFFTagValue *tv = NULL;
@@ -1198,7 +1820,9 @@ int TIFFUnsetField(TIFF *tif, uint32_t tag)
 
             tv = td->td_customValues + i;
             if (tv->info->field_tag == tag)
+            {
                 break;
+            }
         }
 
         if (i < td->td_customValueCount)
@@ -1230,6 +1854,33 @@ int TIFFVSetField(TIFF *tif, uint32_t tag, va_list ap)
                : 0;
 }
 
+/**
+ * @brief Implement core and generic custom-tag queries.
+ * @ingroup libtiff_private_tag_access
+ *
+ * See @ref tag_arguments for exact pointer types, counts, exceptions, and
+ * lifetimes. Values are read from the current in-memory directory, not
+ * reread wholesale from disk. Registered pseudo-tags bypass the presence-
+ * bit test and may have codec effects. Array/string results are borrowed
+ * and must not be freed or modified; replacement, unsetting, directory
+ * change, codec cleanup, or handle cleanup can invalidate them. Deferred
+ * strip/tile arrays may allocate and perform I/O. Missing fields normally
+ * return zero silently; codec, I/O, and allocation failures can dispatch
+ * diagnostics. Outputs are usable only on success, and failure need not
+ * preserve them. A custom tag without a stored value is reported as absent
+ * unless its count is passed back. No errno contract is provided. The
+ * dispatcher normally checks registration and presence first. The ordinary
+ * TransferFunction case consumes three output pointers even for one channel,
+ * unlike the one-pointer default fallback.
+ *
+ * @param[in,out] tif Non-NULL live TIFF handle; accessed without internal
+ * locking.
+ * @param[in] tag Registered core/custom tag number.
+ * @param[in,out] ap Borrowed output argument list; traversal and pointed-to
+ * outputs may change.
+ * @return One if supplied, zero if unsupported or failed; use outputs only
+ * on success.
+ */
 static int _TIFFVGetField(TIFF *tif, uint32_t tag, va_list ap)
 {
     TIFFDirectory *td = &tif->tif_dir;
@@ -1237,7 +1888,9 @@ static int _TIFFVGetField(TIFF *tif, uint32_t tag, va_list ap)
     uint32_t standard_tag = tag;
     const TIFFField *fip = TIFFFindField(tif, tag, TIFF_ANY);
     if (fip == NULL) /* cannot happen since TIFFGetField() already checks it */
+    {
         return 0;
+    }
 
     /*
      * We want to force the custom code to be used for custom
@@ -1293,29 +1946,41 @@ static int _TIFFVGetField(TIFF *tif, uint32_t tag, va_list ap)
             break;
         case TIFFTAG_SMINSAMPLEVALUE:
             if (tif->tif_flags & TIFF_PERSAMPLE)
+            {
                 *va_arg(ap, double **) = td->td_sminsamplevalue;
+            }
             else
             {
                 /* libtiff historically treats this as a single value. */
                 uint16_t i;
                 double v = td->td_sminsamplevalue[0];
                 for (i = 1; i < td->td_samplesperpixel; ++i)
+                {
                     if (td->td_sminsamplevalue[i] < v)
+                    {
                         v = td->td_sminsamplevalue[i];
+                    }
+                }
                 *va_arg(ap, double *) = v;
             }
             break;
         case TIFFTAG_SMAXSAMPLEVALUE:
             if (tif->tif_flags & TIFF_PERSAMPLE)
+            {
                 *va_arg(ap, double **) = td->td_smaxsamplevalue;
+            }
             else
             {
                 /* libtiff historically treats this as a single value. */
                 uint16_t i;
                 double v = td->td_smaxsamplevalue[0];
                 for (i = 1; i < td->td_samplesperpixel; ++i)
+                {
                     if (td->td_smaxsamplevalue[i] > v)
+                    {
                         v = td->td_smaxsamplevalue[i];
+                    }
+                }
                 *va_arg(ap, double *) = v;
             }
             break;
@@ -1355,14 +2020,18 @@ static int _TIFFVGetField(TIFF *tif, uint32_t tag, va_list ap)
             _TIFFFillStriles(tif);
             *va_arg(ap, const uint64_t **) = td->td_stripoffset_p;
             if (td->td_stripoffset_p == NULL)
+            {
                 ret_val = 0;
+            }
             break;
         case TIFFTAG_STRIPBYTECOUNTS:
         case TIFFTAG_TILEBYTECOUNTS:
             _TIFFFillStriles(tif);
             *va_arg(ap, const uint64_t **) = td->td_stripbytecount_p;
             if (td->td_stripbytecount_p == NULL)
+            {
                 ret_val = 0;
+            }
             break;
         case TIFFTAG_MATTEING:
             *va_arg(ap, uint16_t *) =
@@ -1473,14 +2142,27 @@ static int _TIFFVGetField(TIFF *tif, uint32_t tag, va_list ap)
                 TIFFTagValue *tv = td->td_customValues + i;
 
                 if (tv->info->field_tag != tag)
+                {
                     continue;
+                }
+
+                /* Without a count, the caller cannot tell that there is no
+                 * value. */
+                if (tv->value == NULL && !fip->field_passcount)
+                {
+                    break;
+                }
 
                 if (fip->field_passcount)
                 {
                     if (fip->field_readcount == TIFF_VARIABLE2)
+                    {
                         *va_arg(ap, uint32_t *) = (uint32_t)tv->count;
+                    }
                     else /* Assume TIFF_VARIABLE */
+                    {
                         *va_arg(ap, uint16_t *) = (uint16_t)tv->count;
+                    }
                     *va_arg(ap, const void **) = tv->value;
                     ret_val = 1;
                 }
@@ -1507,43 +2189,60 @@ static int _TIFFVGetField(TIFF *tif, uint32_t tag, va_list ap)
                     }
                     else
                     {
-                        char *val = (char *)tv->value;
+                        const void *val = tv->value;
                         assert(tv->count == 1);
                         switch (fip->field_type)
                         {
                             case TIFF_BYTE:
                             case TIFF_UNDEFINED:
-                                *va_arg(ap, uint8_t *) = *(uint8_t *)val;
+                                *va_arg(ap, uint8_t *) = *(const uint8_t *)val;
                                 ret_val = 1;
                                 break;
                             case TIFF_SBYTE:
-                                *va_arg(ap, int8_t *) = *(int8_t *)val;
+                                *va_arg(ap, int8_t *) = *(const int8_t *)val;
                                 ret_val = 1;
                                 break;
                             case TIFF_SHORT:
-                                *va_arg(ap, uint16_t *) = *(uint16_t *)val;
+                                *va_arg(ap, uint16_t *) =
+                                    *(const uint16_t *)val;
                                 ret_val = 1;
                                 break;
                             case TIFF_SSHORT:
-                                *va_arg(ap, int16_t *) = *(int16_t *)val;
+                                *va_arg(ap, int16_t *) = *(const int16_t *)val;
                                 ret_val = 1;
                                 break;
                             case TIFF_LONG:
+                                *va_arg(ap, uint32_t *) =
+                                    *(const uint32_t *)val;
+                                ret_val = 1;
+                                break;
                             case TIFF_IFD:
-                                *va_arg(ap, uint32_t *) = *(uint32_t *)val;
+                                /* As in the setter, the storage size follows
+                                 * set_field_type. */
+                                if (TIFFFieldSetGetSize(fip) == 8)
+                                {
+                                    *va_arg(ap, uint64_t *) =
+                                        *(const uint64_t *)val;
+                                }
+                                else
+                                {
+                                    *va_arg(ap, uint32_t *) =
+                                        *(const uint32_t *)val;
+                                }
                                 ret_val = 1;
                                 break;
                             case TIFF_SLONG:
-                                *va_arg(ap, int32_t *) = *(int32_t *)val;
+                                *va_arg(ap, int32_t *) = *(const int32_t *)val;
                                 ret_val = 1;
                                 break;
                             case TIFF_LONG8:
                             case TIFF_IFD8:
-                                *va_arg(ap, uint64_t *) = *(uint64_t *)val;
+                                *va_arg(ap, uint64_t *) =
+                                    *(const uint64_t *)val;
                                 ret_val = 1;
                                 break;
                             case TIFF_SLONG8:
-                                *va_arg(ap, int64_t *) = *(int64_t *)val;
+                                *va_arg(ap, int64_t *) = *(const int64_t *)val;
                                 ret_val = 1;
                                 break;
                             case TIFF_RATIONAL:
@@ -1555,13 +2254,14 @@ static int _TIFFVGetField(TIFF *tif, uint32_t tag, va_list ap)
                                 int tv_size = TIFFFieldSetGetSize(fip);
                                 if (tv_size == 8)
                                 {
-                                    *va_arg(ap, double *) = *(double *)val;
+                                    *va_arg(ap, double *) =
+                                        *(const double *)val;
                                     ret_val = 1;
                                 }
                                 else
                                 {
                                     /*-- default should be tv_size == 4  */
-                                    *va_arg(ap, float *) = *(float *)val;
+                                    *va_arg(ap, float *) = *(const float *)val;
                                     ret_val = 1;
                                     /*-- ToDo: After Testing, this should be
                                      * removed and tv_size==4 should be set as
@@ -1578,11 +2278,11 @@ static int _TIFFVGetField(TIFF *tif, uint32_t tag, va_list ap)
                             }
                             break;
                             case TIFF_FLOAT:
-                                *va_arg(ap, float *) = *(float *)val;
+                                *va_arg(ap, float *) = *(const float *)val;
                                 ret_val = 1;
                                 break;
                             case TIFF_DOUBLE:
-                                *va_arg(ap, double *) = *(double *)val;
+                                *va_arg(ap, double *) = *(const double *)val;
                                 ret_val = 1;
                                 break;
                             case TIFF_NOTYPE:
@@ -1624,19 +2324,47 @@ int TIFFGetField(TIFF *tif, uint32_t tag, ...)
 int TIFFVGetField(TIFF *tif, uint32_t tag, va_list ap)
 {
     const TIFFField *fip = TIFFFindField(tif, tag, TIFF_ANY);
-    return (fip && (isPseudoTag(tag) || TIFFFieldSet(tif, fip->field_bit))
-                ? (*tif->tif_tagmethods.vgetfield)(tif, tag, ap)
-                : 0);
+    if (fip == NULL || !(isPseudoTag(tag) || TIFFFieldSet(tif, fip->field_bit)))
+    {
+        return 0;
+    }
+    /*
+     * The field definitions of a codec selected earlier stay registered, and
+     * codecs share the field bits from FIELD_CODEC on, so the bit of another
+     * codec's tag can be set: such a tag is not set for the current codec.
+     */
+    if (fip->field_bit >= FIELD_CODEC &&
+        !_TIFFCheckFieldIsValidForCodec(tif, tag))
+    {
+        return 0;
+    }
+    return (*tif->tif_tagmethods.vgetfield)(tif, tag, ap);
 }
 
+/**
+ * @brief Release and clear one directory-owned allocation.
+ * @ingroup libtiff_private_directory_navigation
+ *
+ * Source-local statement macro, expanding to a single do { } while (0)
+ * statement, that captures live tif and td variables. A NULL
+ * member is ignored; otherwise uses _TIFFfreeExt() with tif and clears the
+ * slot. The member selector is substituted three times; supply no side
+ * effects and only a compatible owned pointer. Does not alter scalar
+ * counts/flags or report a status. Borrowed views into released storage
+ * become invalid.
+ *
+ * @param[in,out] member Pointer-member selector relative to td, e.g.
+ * td_colormap[0].
+ */
 #define CleanupField(member)                                                   \
+    do                                                                         \
     {                                                                          \
         if (td->member)                                                        \
         {                                                                      \
             _TIFFfreeExt(tif, td->member);                                     \
             td->member = 0;                                                    \
         }                                                                      \
-    }
+    } while (0)
 
 /*
  * Reset tif->tif_dir structure to zero and
@@ -1651,6 +2379,15 @@ void _TIFFResetTifDirAndInitStrileCounters(TIFFDirectory *td)
     td->td_scanlinesize = 0;        /* initialize to zero */
     td->td_curtile = NOTILE;        /* invalid tile = NOTILE */
     td->td_tilesize = (tmsize_t)-1; /* invalidate tilezize */
+}
+
+void _TIFFSetStrileArrayCapacity(TIFFDirectory *td, const uint64_t *other,
+                                 uint32_t n)
+{
+    if (other == NULL || td->td_stripoffsetbyteallocsize > n)
+    {
+        td->td_stripoffsetbyteallocsize = n;
+    }
 }
 
 /*
@@ -1668,6 +2405,8 @@ void TIFFFreeDirectory(TIFF *tif)
     CleanupField(td_colormap[0]);
     CleanupField(td_colormap[1]);
     CleanupField(td_colormap[2]);
+    td->td_colormap_count = 0;
+    td->td_colormap_alloc = 0;
     CleanupField(td_sampleinfo);
     CleanupField(td_subifd);
     CleanupField(td_inknames);
@@ -1675,6 +2414,7 @@ void TIFFFreeDirectory(TIFF *tif)
     CleanupField(td_transferfunction[0]);
     CleanupField(td_transferfunction[1]);
     CleanupField(td_transferfunction[2]);
+    td->td_transferfunction_count = 0;
     CleanupField(td_stripoffset_p);
     CleanupField(td_stripbytecount_p);
     td->td_stripoffsetbyteallocsize = 0;
@@ -1685,7 +2425,9 @@ void TIFFFreeDirectory(TIFF *tif)
     for (i = 0; i < td->td_customValueCount; i++)
     {
         if (td->td_customValues[i].value)
+        {
             _TIFFfreeExt(tif, td->td_customValues[i].value);
+        }
     }
 
     td->td_customValueCount = 0;
@@ -1702,6 +2444,7 @@ void TIFFFreeDirectory(TIFF *tif)
         _TIFFfreeExt(tif, tif->tif_dir.td_dirdatasize_offsets);
         tif->tif_dir.td_dirdatasize_offsets = NULL;
         tif->tif_dir.td_dirdatasize_Noffsets = 0;
+        tif->tif_dir.td_dirdatasize_Nalloc = 0;
     }
     tif->tif_dir.td_iswrittentofile = FALSE;
     /* Note: tif->tif_dir structure is set to zero in TIFFDefaultDirectory() */
@@ -1710,6 +2453,13 @@ void TIFFFreeDirectory(TIFF *tif)
 
 /*
  * Client Tag extension support (from Niles Ritter).
+ */
+/**
+ * @brief Store the process-wide borrowed directory-extension callback.
+ * @ingroup libtiff_private_fields
+ *
+ * Replaced by TIFFSetTagExtender(); initialisation invokes it synchronously
+ * without locking. NULL disables extension.
  */
 static TIFFExtendProc _TIFFextender = (TIFFExtendProc)NULL;
 
@@ -1741,6 +2491,8 @@ int TIFFCreateDirectory(TIFF *tif)
 
 int TIFFCreateCustomDirectory(TIFF *tif, const TIFFFieldArray *infoarray)
 {
+    int retcode = 0;
+
     /* Free previously allocated memory and setup default values. */
     TIFFFreeDirectory(tif);
     TIFFDefaultDirectory(tif);
@@ -1749,8 +2501,19 @@ int TIFFCreateCustomDirectory(TIFF *tif, const TIFFFieldArray *infoarray)
      * Reset the field definitions to match the application provided list.
      * Hopefully TIFFDefaultDirectory() won't have done anything irreversible
      * based on it's assumption this is an image directory.
+     *
+     * Check for valid infoarray and return default directory on error.
      */
-    _TIFFSetupFields(tif, infoarray);
+    if (infoarray)
+    {
+        _TIFFSetupFields(tif, infoarray);
+    }
+    else
+    {
+        TIFFErrorExtR(tif, "TIFFCreateCustomDirectory",
+                      "Invalid TIFFFieldArray provided (NULL pointer)");
+        retcode = 1;
+    }
 
     tif->tif_diroff = 0;
     tif->tif_nextdiroff = 0;
@@ -1761,7 +2524,7 @@ int TIFFCreateCustomDirectory(TIFF *tif, const TIFFFieldArray *infoarray)
     _TIFFCleanupIFDOffsetAndNumberMaps(tif);
     /* To be able to return from SubIFD or custom-IFD to main-IFD */
     tif->tif_setdirectory_force_absolute = TRUE;
-    return 0;
+    return retcode;
 }
 
 int TIFFCreateEXIFDirectory(TIFF *tif)
@@ -1842,14 +2605,19 @@ int TIFFDefaultDirectory(TIFF *tif)
         for (i = 0; i < tif->tif_nfieldscompat; i++)
         {
             if (tif->tif_fieldscompat[i].allocated_size)
-                _TIFFfreeExt(tif, tif->tif_fieldscompat[i].fields);
+            {
+                _TIFFfreeExt(tif, TIFF_CONST_CAST(
+                                      void *, tif->tif_fieldscompat[i].fields));
+            }
         }
         _TIFFfreeExt(tif, tif->tif_fieldscompat);
         tif->tif_nfieldscompat = 0;
         tif->tif_fieldscompat = NULL;
     }
     if (_TIFFextender)
+    {
         (*_TIFFextender)(tif);
+    }
     (void)TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_NONE);
     /*
      * NB: The directory is marked dirty as a result of setting
@@ -1871,6 +2639,31 @@ int TIFFDefaultDirectory(TIFF *tif)
     return (1);
 }
 
+/**
+ * @brief Read one chain link and update traversal/map bookkeeping.
+ * @ingroup libtiff_private_directory_navigation
+ *
+ * Reads a mapped IFD or uses client seek/read callbacks without loading tag
+ * values. Validates/registers the starting pair and, for a nonzero next
+ * link, the following pair. A loop at the next link warns, clears that
+ * link, backs up its index, and still succeeds; a rejected starting pair
+ * errors, clears offset/index, and fails. Count/range/read failures
+ * dispatch diagnostics but leave outputs and map/I/O state partially
+ * changed; off may already be assigned. BigTIFF counts are limited to
+ * 65535. Some seek results and map-allocation errors are not propagated. No
+ * rollback, ownership transfer, or dirty-value flushing occurs.
+ *
+ * @param[in,out] tif Non-NULL live handle; caller must serialise access.
+ * @param[in,out] nextdiroff Non-NULL current nonzero IFD offset on entry;
+ * following offset (zero at chain end) on success. Not generally preserved
+ * on failure.
+ * @param[out] off Optional byte-offset output locating the current IFD's
+ * next-link field; valid only after success.
+ * @param[in,out] nextdirnum Non-NULL chain index associated with the input
+ * offset; incremented only for an accepted nonzero next link.
+ * @return One after reading a link, including next-link loop truncation;
+ * zero on rejected starting pair or detected count/link read failure.
+ */
 static int TIFFAdvanceDirectory(TIFF *tif, uint64_t *nextdiroff, uint64_t *off,
                                 tdir_t *nextdirnum)
 {
@@ -1909,14 +2702,16 @@ static int TIFFAdvanceDirectory(TIFF *tif, uint64_t *nextdiroff, uint64_t *off,
             poffb = poffa + (tmsize_t)sizeof(uint16_t);
             _TIFFmemcpy(&dircount, tif->tif_base + poffa, sizeof(uint16_t));
             if (tif->tif_flags & TIFF_SWAB)
+            {
                 TIFFSwabShort(&dircount);
-            if (poffb >
-                TIFF_TMSIZE_T_MAX - dircount * 12 - (tmsize_t)sizeof(uint32_t))
+            }
+            if (poffb > TIFF_TMSIZE_T_MAX - (tmsize_t)dircount * 12 -
+                            (tmsize_t)sizeof(uint32_t))
             {
                 TIFFErrorExtR(tif, module, "Error fetching directory link");
                 return (0);
             }
-            poffc = poffb + dircount * 12;
+            poffc = poffb + (tmsize_t)dircount * 12;
             poffd = poffc + (tmsize_t)sizeof(uint32_t);
             if (poffd > tif->tif_size)
             {
@@ -1924,10 +2719,14 @@ static int TIFFAdvanceDirectory(TIFF *tif, uint64_t *nextdiroff, uint64_t *off,
                 return (0);
             }
             if (off != NULL)
+            {
                 *off = (uint64_t)poffc;
+            }
             _TIFFmemcpy(&nextdir32, tif->tif_base + poffc, sizeof(uint32_t));
             if (tif->tif_flags & TIFF_SWAB)
+            {
                 TIFFSwabLong(&nextdir32);
+            }
             *nextdiroff = nextdir32;
         }
         else
@@ -1952,7 +2751,9 @@ static int TIFFAdvanceDirectory(TIFF *tif, uint64_t *nextdiroff, uint64_t *off,
             }
             _TIFFmemcpy(&dircount64, tif->tif_base + poffa, sizeof(uint64_t));
             if (tif->tif_flags & TIFF_SWAB)
+            {
                 TIFFSwabLong8(&dircount64);
+            }
             if (dircount64 > 0xFFFF)
             {
                 TIFFErrorExtR(tif, module,
@@ -1973,10 +2774,14 @@ static int TIFFAdvanceDirectory(TIFF *tif, uint64_t *nextdiroff, uint64_t *off,
                 return (0);
             }
             if (off != NULL)
+            {
                 *off = (uint64_t)poffc;
+            }
             _TIFFmemcpy(nextdiroff, tif->tif_base + poffc, sizeof(uint64_t));
             if (tif->tif_flags & TIFF_SWAB)
+            {
                 TIFFSwabLong8(nextdiroff);
+            }
         }
     }
     else
@@ -1994,11 +2799,17 @@ static int TIFFAdvanceDirectory(TIFF *tif, uint64_t *nextdiroff, uint64_t *off,
                 return (0);
             }
             if (tif->tif_flags & TIFF_SWAB)
+            {
                 TIFFSwabShort(&dircount);
+            }
             if (off != NULL)
-                *off = TIFFSeekFile(tif, dircount * 12U, SEEK_CUR);
+            {
+                *off = TIFFSeekFile(tif, (uint64_t)dircount * 12U, SEEK_CUR);
+            }
             else
-                (void)TIFFSeekFile(tif, dircount * 12U, SEEK_CUR);
+            {
+                (void)TIFFSeekFile(tif, (uint64_t)dircount * 12U, SEEK_CUR);
+            }
             if (!ReadOK(tif, &nextdir32, sizeof(uint32_t)))
             {
                 TIFFErrorExtR(tif, module, "%s: Error fetching directory link",
@@ -2006,7 +2817,9 @@ static int TIFFAdvanceDirectory(TIFF *tif, uint64_t *nextdiroff, uint64_t *off,
                 return (0);
             }
             if (tif->tif_flags & TIFF_SWAB)
+            {
                 TIFFSwabLong(&nextdir32);
+            }
             *nextdiroff = nextdir32;
         }
         else
@@ -2021,7 +2834,9 @@ static int TIFFAdvanceDirectory(TIFF *tif, uint64_t *nextdiroff, uint64_t *off,
                 return (0);
             }
             if (tif->tif_flags & TIFF_SWAB)
+            {
                 TIFFSwabLong8(&dircount64);
+            }
             if (dircount64 > 0xFFFF)
             {
                 TIFFErrorExtR(tif, module,
@@ -2030,9 +2845,13 @@ static int TIFFAdvanceDirectory(TIFF *tif, uint64_t *nextdiroff, uint64_t *off,
                 return (0);
             }
             if (off != NULL)
+            {
                 *off = TIFFSeekFile(tif, dircount64 * 20, SEEK_CUR);
+            }
             else
+            {
                 (void)TIFFSeekFile(tif, dircount64 * 20, SEEK_CUR);
+            }
             if (!ReadOK(tif, nextdiroff, sizeof(uint64_t)))
             {
                 TIFFErrorExtR(tif, module, "%s: Error fetching directory link",
@@ -2040,7 +2859,9 @@ static int TIFFAdvanceDirectory(TIFF *tif, uint64_t *nextdiroff, uint64_t *off,
                 return (0);
             }
             if (tif->tif_flags & TIFF_SWAB)
+            {
                 TIFFSwabLong8(nextdiroff);
+            }
         }
     }
     if (*nextdiroff != 0)
@@ -2072,9 +2893,13 @@ tdir_t TIFFNumberOfDirectories(TIFF *tif)
     tdir_t nextdirnum;
     tdir_t n;
     if (!(tif->tif_flags & TIFF_BIGTIFF))
+    {
         nextdiroff = tif->tif_header.classic.tiff_diroff;
+    }
     else
+    {
         nextdiroff = tif->tif_header.big.tiff_diroff;
+    }
     nextdirnum = 0;
     n = 0;
     while (nextdiroff != 0 &&
@@ -2136,36 +2961,54 @@ int TIFFSetDirectory(TIFF *tif, tdir_t dirn)
             nextdirnum = tif->tif_curdir;
         }
         else if (!(tif->tif_flags & TIFF_BIGTIFF))
+        {
             nextdiroff = tif->tif_header.classic.tiff_diroff;
+        }
         else
+        {
             nextdiroff = tif->tif_header.big.tiff_diroff;
+        }
 
         /* Reset to relative stepping */
         tif->tif_setdirectory_force_absolute = FALSE;
 
         for (n = dirn; n > 0 && nextdiroff != 0; n--)
+        {
             if (!TIFFAdvanceDirectory(tif, &nextdiroff, NULL, &nextdirnum))
+            {
                 return (0);
+            }
+        }
         /* If the n-th directory could not be reached (does not exist),
          * return here without touching anything further. */
         if (nextdiroff == 0 || n > 0)
+        {
             return (0);
+        }
 
         tif->tif_nextdiroff = nextdiroff;
 
         /* Set curdir to the actual directory index. */
         if (relative)
+        {
             tif->tif_curdir += dirn - n;
+        }
         else
+        {
             tif->tif_curdir = dirn - n;
+        }
     }
 
     /* The -1 decrement is because TIFFReadDirectory will increment
      * tif_curdir after successfully reading the directory. */
     if (tif->tif_curdir == 0)
+    {
         tif->tif_curdir = TIFF_NON_EXISTENT_DIR_NUMBER;
+    }
     else
+    {
         tif->tif_curdir--;
+    }
 
     tdir_t curdir = tif->tif_curdir;
 
@@ -2218,9 +3061,13 @@ int TIFFSetSubDirectory(TIFF *tif, uint64_t diroff)
         }
         /* -1 because TIFFReadDirectory() will increment tif_curdir. */
         if (curdir >= 1)
+        {
             tif->tif_curdir = curdir - 1;
+        }
         else
+        {
             tif->tif_curdir = TIFF_NON_EXISTENT_DIR_NUMBER;
+        }
     }
     curdir = tif->tif_curdir;
 
@@ -2317,14 +3164,18 @@ int TIFFUnlinkDirectory(TIFF *tif, tdir_t dirn)
             return (0);
         }
         if (!TIFFAdvanceDirectory(tif, &nextdir, &off, &nextdirnum))
+        {
             return (0);
+        }
     }
     /*
      * Advance to the directory to be unlinked and fetch
      * the offset of the directory that follows.
      */
     if (!TIFFAdvanceDirectory(tif, &nextdir, NULL, &nextdirnum))
+    {
         return (0);
+    }
     /*
      * Go back and patch the link field of the preceding
      * directory to point to the offset of the directory
@@ -2337,7 +3188,9 @@ int TIFFUnlinkDirectory(TIFF *tif, tdir_t dirn)
         nextdir32 = (uint32_t)nextdir;
         assert((uint64_t)nextdir32 == nextdir);
         if (tif->tif_flags & TIFF_SWAB)
+        {
             TIFFSwabLong(&nextdir32);
+        }
         if (!WriteOK(tif, &nextdir32, sizeof(uint32_t)))
         {
             TIFFErrorExtR(tif, module, "Error writing directory link");
@@ -2349,7 +3202,9 @@ int TIFFUnlinkDirectory(TIFF *tif, tdir_t dirn)
         /* Need local swap because nextdir has to be used unswapped below. */
         uint64_t nextdir64 = nextdir;
         if (tif->tif_flags & TIFF_SWAB)
+        {
             TIFFSwabLong8(&nextdir64);
+        }
         if (!WriteOK(tif, &nextdir64, sizeof(uint64_t)))
         {
             TIFFErrorExtR(tif, module, "Error writing directory link");
@@ -2362,9 +3217,13 @@ int TIFFUnlinkDirectory(TIFF *tif, tdir_t dirn)
     if (dirn == 1)
     {
         if (!(tif->tif_flags & TIFF_BIGTIFF))
+        {
             tif->tif_header.classic.tiff_diroff = (uint32_t)nextdir;
+        }
         else
+        {
             tif->tif_header.big.tiff_diroff = nextdir;
+        }
     }
 
     /*
@@ -2378,6 +3237,7 @@ int TIFFUnlinkDirectory(TIFF *tif, tdir_t dirn)
     {
         _TIFFfreeExt(tif, tif->tif_rawdata);
         tif->tif_rawdata = NULL;
+        tif->tif_rawdatasize = 0;
         tif->tif_rawcc = 0;
         tif->tif_rawcp = NULL;
         tif->tif_rawdataoff = 0;
@@ -2393,9 +3253,13 @@ int TIFFUnlinkDirectory(TIFF *tif, tdir_t dirn)
     tif->tif_curoff = 0;
     tif->tif_curdir = TIFF_NON_EXISTENT_DIR_NUMBER;
     if (tif->tif_curdircount > 0)
+    {
         tif->tif_curdircount--;
+    }
     else
+    {
         tif->tif_curdircount = TIFF_NON_EXISTENT_DIR_NUMBER;
+    }
     _TIFFCleanupIFDOffsetAndNumberMaps(tif); /* invalidate IFD loop lists */
     return (1);
 }

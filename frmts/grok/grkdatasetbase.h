@@ -1557,7 +1557,7 @@ struct GRKCodecWrapper
         if (!doTranscode(pszFilename, osTmpFilename.c_str(), poDS, &cparams,
                          "box rewrite"))
         {
-            VSIUnlink(osTmpFilename);
+            VSIUnlinkOrEmit(osTmpFilename, CE_Failure);
             return false;
         }
 
@@ -1565,7 +1565,7 @@ struct GRKCodecWrapper
         {
             CPLError(CE_Failure, CPLE_AppDefined, "Failed to rename %s to %s",
                      osTmpFilename.c_str(), pszFilename);
-            VSIUnlink(osTmpFilename);
+            VSIUnlinkOrEmit(osTmpFilename, CE_Failure);
             return false;
         }
 
@@ -1959,7 +1959,7 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
 
     /**
      * @brief Destroys the JP2GRKDatasetBase object
-     * 
+     *
      */
     virtual ~JP2GRKDatasetBase();
 
@@ -2487,8 +2487,9 @@ struct JP2GRKDatasetBase : public JP2DatasetBase
         size_t numThreads = static_cast<size_t>(
             GDALGetNumThreads(/* nMaxVal = */ -1,
                               /* bDefaultAllCPUs = */ true));
-        ThreadPool pool(numThreads);
+        // Keep codecMutex alive until the pool joins its workers.
         std::mutex codecMutex;
+        ThreadPool pool(numThreads);
 
         for (uint16_t ty = postPreload.tile_y0; ty < postPreload.tile_y1; ++ty)
         {

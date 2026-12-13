@@ -803,7 +803,10 @@ OGRErr OGRSQLiteTableLayer::RecomputeOrdinals()
                 m_iFIDCol = iCol;
                 if (nIdx >=
                     0) /* in case it has also been created as a regular field */
+                {
+                    m_panFieldOrdinals[nIdx] = iCol;
                     nCountFieldOrdinals++;
+                }
             }
             continue;
         }
@@ -3117,7 +3120,8 @@ OGRErr OGRSQLiteTableLayer::ICreateFeature(OGRFeature *poFeature)
         char *pszSQL3 =
             sqlite3_mprintf("SELECT name, sql FROM sqlite_master WHERE "
                             "tbl_name = '%q' AND type = 'trigger' AND (name "
-                            "LIKE 'ggi_%%' OR name LIKE 'tmi_%%')",
+                            "LIKE 'ggi\\_%%' ESCAPE '\\' "
+                            "OR name LIKE 'tmi\\_%%' ESCAPE '\\')",
                             m_pszTableName);
         sqlite3_get_table(m_poDS->GetDB(), pszSQL3, &papszResult, &nRowCount,
                           &nColCount, &pszErrMsg);
