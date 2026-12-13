@@ -26,5 +26,9 @@ if(NOT TARGET ogr_LIBKML2)
     return()
 endif()
 
+if(MSVC)
+    target_compile_options(ogr_LIBKML2 PRIVATE /bigobj)
+endif()
+
 gdal_standard_includes(ogr_LIBKML2)
 gdal_target_link_libraries(ogr_LIBKML2 PRIVATE LibKML::kmlbase)

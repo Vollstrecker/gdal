@@ -13,13 +13,12 @@
 #include "ogr_libkml.h"
 
 void featurestyle2kml(OGRLIBKMLDataSource *poOgrDS, OGRLayer *poKOgrLayer,
-                      OGRFeature *poOgrFeat, kmldom::KmlFactory *poKmlFactory,
-                      kmldom::FeaturePtr poKmlFeature);
+                      OGRFeature *poOgrFeat, kmldom::elementPtr poKmlFeature);
 
 /******************************************************************************
  function to read a kml style into ogr's featurestyle
 ******************************************************************************/
 
-void kml2featurestyle(kmldom::FeaturePtr poKmlFeature,
+void kml2featurestyle(kmldom::PlacemarkPtr poKmlFeature,
                       OGRLIBKMLDataSource *poOgrDS, OGRLayer *poOgrLayer,
                       OGRFeature *poOgrFeat);

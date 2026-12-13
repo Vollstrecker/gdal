@@ -28,8 +28,7 @@ returns:
 
 *******************************************************************************/
 
-kmldom::ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra,
-                            kmldom::KmlFactory *poKmlFactory);
+kmldom::elementPtr geom2kml(OGRGeometry *poOgrGeom, int extra);
 
 /******************************************************************************
  Function to read a kml geometry and translate to ogr.
@@ -43,7 +42,7 @@ Returns:
 
 ******************************************************************************/
 
-OGRGeometry *kml2geom(kmldom::GeometryPtr poKmlGeometry,
+OGRGeometry *kml2geom(kmldom::elementPtr poKmlGeometry,
                       OGRSpatialReference *poOgrSRS);
 
 OGRGeometry *kml2geom_latlonbox(kmldom::LatLonBoxPtr poKmlLatLonBox,

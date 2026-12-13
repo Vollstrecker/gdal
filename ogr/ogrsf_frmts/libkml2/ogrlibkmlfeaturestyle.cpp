@@ -19,15 +19,12 @@
 #include "ogrlibkmlfeaturestyle.h"
 #include "ogrlibkmlstyle.h"
 
-using kmldom::FeaturePtr;
 using kmldom::IconStylePtr;
-using kmldom::KmlFactory;
 using kmldom::LabelStylePtr;
 using kmldom::LineStylePtr;
 using kmldom::PolyStylePtr;
 using kmldom::StyleMapPtr;
 using kmldom::StylePtr;
-using kmldom::StyleSelectorPtr;
 
 /******************************************************************************
  function to write out a features style to kml
@@ -43,8 +40,7 @@ Returns:
 ******************************************************************************/
 
 void featurestyle2kml(OGRLIBKMLDataSource *poOgrDS, OGRLayer *poOgrLayer,
-                      OGRFeature *poOgrFeat, KmlFactory *poKmlFactory,
-                      FeaturePtr poKmlFeature)
+                      OGRFeature *poOgrFeat, kmldom::elementPtr poKmlFeature)
 {
     /***** get the style table *****/
     OGRStyleTable *poOgrSTBL = nullptr;
@@ -67,22 +63,27 @@ void featurestyle2kml(OGRLIBKMLDataSource *poOgrDS, OGRLayer *poOgrLayer,
 
             if (pszTest)
             {
-                string oTmp = "#";
+                std::string oTmp = "#";
                 oTmp.append(pszStyleName);
-                poKmlFeature->set_styleurl(oTmp);
+                kmldom::StyleUrlPtr poKmlStyleurl = kmldom::StyleUrl::Make();
+                poKmlStyleurl->Consume(
+                    kmldom::Field::Create(kmldom::Type_Style, oTmp));
+                poKmlFeature->Consume(poKmlStyleurl);
             }
             /***** assume its a dataset style,
                    maybe the user will add it later *****/
             else
             {
-                string oTmp;
+                std::string oTmp;
 
                 if (!poOgrDS->GetStylePath().empty())
                     oTmp.append(poOgrDS->GetStylePath());
                 oTmp.append("#");
                 oTmp.append(pszStyleName);
-
-                poKmlFeature->set_styleurl(oTmp);
+                kmldom::StyleUrlPtr poKmlStyleurl = kmldom::StyleUrl::Make();
+                poKmlStyleurl->Consume(
+                    kmldom::Field::Create(kmldom::Type_Style, oTmp));
+                poKmlFeature->Consume(poKmlStyleurl);
             }
         }
         /***** no style table ref *****/
@@ -90,11 +91,11 @@ void featurestyle2kml(OGRLIBKMLDataSource *poOgrDS, OGRLayer *poOgrLayer,
         {
             /***** parse the style string *****/
             const StylePtr poKmlStyle = addstylestring2kml(
-                pszStyleString, nullptr, poKmlFactory, poKmlFeature);
+                pszStyleString, nullptr, poKmlFeature);
 
             /***** add the style to the placemark *****/
             if (poKmlStyle)
-                poKmlFeature->set_styleselector(poKmlStyle);
+                poKmlFeature->Consume(poKmlStyle);
         }
     }
     /***** get the style table *****/
@@ -120,23 +121,26 @@ void featurestyle2kml(OGRLIBKMLDataSource *poOgrDS, OGRLayer *poOgrLayer,
                 /***** Assume its a dataset style,       *****/
                 /***** mayby the user will add it later. *****/
 
-                string oTmp;
+                std::string oTmp;
                 if (!poOgrDS->GetStylePath().empty())
                     oTmp.append(poOgrDS->GetStylePath());
                 oTmp.append("#");
                 oTmp.append(pszStyleName);
 
-                poKmlFeature->set_styleurl(oTmp);
+                kmldom::StyleUrlPtr poKmlStyleurl = kmldom::StyleUrl::Make();
+                poKmlStyleurl->Consume(
+                    kmldom::Field::Create(kmldom::Type_Style, oTmp));
+                poKmlFeature->Consume(poKmlStyleurl);
             }
             else
             {
                 /***** parse the style string *****/
                 const StylePtr poKmlStyle = addstylestring2kml(
-                    pszStyleString, nullptr, poKmlFactory, poKmlFeature);
+                    pszStyleString, nullptr, poKmlFeature);
                 if (poKmlStyle)
                 {
                     /***** Add the style to the placemark. *****/
-                    poKmlFeature->set_styleselector(poKmlStyle);
+                    poKmlFeature->Consume(poKmlStyle);
                 }
             }
         }
@@ -147,15 +151,15 @@ void featurestyle2kml(OGRLIBKMLDataSource *poOgrDS, OGRLayer *poOgrLayer,
  function to read a kml style into ogr's featurestyle
 ******************************************************************************/
 
-void kml2featurestyle(FeaturePtr poKmlFeature, OGRLIBKMLDataSource *poOgrDS,
+void kml2featurestyle(kmldom::PlacemarkPtr poKmlFeature, OGRLIBKMLDataSource *poOgrDS,
                       OGRLayer *poOgrLayer, OGRFeature *poOgrFeat)
 {
     /***** does the placemark have a style url? *****/
-    const int nStyleURLIterations = poKmlFeature->has_styleurl() ? 2 : 0;
+    const int nStyleURLIterations = poKmlFeature->has_StyleUrl() ? 2 : 0;
     for (int i = 0; i < nStyleURLIterations; ++i)
     {
         /***** is the name in the layer style table *****/
-        std::string osUrl(poKmlFeature->get_styleurl());
+        std::string osUrl(poKmlFeature->get_StyleUrl()->get_value());
 
         // Starting with GDAL 3.9.2, style URLs in KMZ files we generate start
         // with ../style/style.kml# to reflect the file hierarchy
@@ -308,14 +312,13 @@ void kml2featurestyle(FeaturePtr poKmlFeature, OGRLIBKMLDataSource *poOgrDS,
     }
 
     /***** does the placemark have a style selector *****/
-    if (poKmlFeature->has_styleselector())
+    if (poKmlFeature->has_StyleSelector())
     {
-        StyleSelectorPtr poKmlStyleSelector = poKmlFeature->get_styleselector();
-
         /***** is the style a style? *****/
-        if (poKmlStyleSelector->IsA(kmldom::Type_Style))
+        if (poKmlFeature->get_StyleSelector_array_at(0)->Type() ==
+            kmldom::Type_Style)
         {
-            StylePtr poKmlStyle = AsStyle(poKmlStyleSelector);
+            StylePtr poKmlStyle = std::static_pointer_cast<kmldom::Style>(poKmlFeature->get_StyleSelector_array_at(0));
 
             OGRStyleMgr *poOgrSM = new OGRStyleMgr;
 
@@ -343,7 +346,8 @@ void kml2featurestyle(FeaturePtr poKmlFeature, OGRLIBKMLDataSource *poOgrDS,
             delete poOgrSM;
         }
         /***** is the style a stylemap? *****/
-        else if (poKmlStyleSelector->IsA(kmldom::Type_StyleMap))
+        else if (poKmlFeature->get_StyleSelector_array_at(0)->Type() ==
+                 kmldom::Type_StyleMap)
         {
             // TODO: Need to figure out what to do with a style map.
         }

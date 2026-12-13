@@ -17,15 +17,12 @@
 #include "ogr_p.h"
 #include "ogrlibkmlgeometry.h"
 
-using kmlbase::Vec3;
 using kmldom::CoordinatesPtr;
-using kmldom::ElementPtr;
-using kmldom::GeometryPtr;
+using kmldom::elementPtr;
 using kmldom::GxLatLonQuadPtr;
 using kmldom::GxMultiTrackPtr;
 using kmldom::GxTrackPtr;
 using kmldom::InnerBoundaryIsPtr;
-using kmldom::KmlFactory;
 using kmldom::LatLonBoxPtr;
 using kmldom::LinearRingPtr;
 using kmldom::LineStringPtr;
@@ -33,6 +30,81 @@ using kmldom::MultiGeometryPtr;
 using kmldom::OuterBoundaryIsPtr;
 using kmldom::PointPtr;
 using kmldom::PolygonPtr;
+
+/******************************************************************************
+ KmlCoordinate
+
+ Convenience class used to access the coordinate values stored in a KML
+ <coordinates> element. The class parses a single coordinate tuple in the form
+
+   longitude,latitude[,altitude]
+
+ and provides accessors compatible with the needs of the legacy libkml driver
+ code.
+
+******************************************************************************/
+
+class KmlCoordinate
+{
+  public:
+    explicit KmlCoordinate(const std::string &value)
+        : altitude_(0.0), has_altitude_(false), latitude_(0.0), longitude_(0.0)
+    {
+        Parse(value);
+    }
+
+    double get_altitude() const
+    {
+        return altitude_;
+    }
+
+    double get_latitude() const
+    {
+        return latitude_;
+    }
+
+    double get_longitude() const
+    {
+        return longitude_;
+    }
+
+    bool has_altitude() const
+    {
+        return has_altitude_;
+    }
+
+  private:
+    void Parse(const std::string &value)
+    {
+        const size_t comma1 = value.find(',');
+
+        if (comma1 == std::string::npos)
+            return;
+
+        const size_t comma2 = value.find(',', comma1 + 1);
+
+        longitude_ = CPLAtof(value.substr(0, comma1).c_str());
+
+        if (comma2 == std::string::npos)
+        {
+            latitude_ = CPLAtof(value.substr(comma1 + 1).c_str());
+
+            return;
+        }
+
+        latitude_ =
+            CPLAtof(value.substr(comma1 + 1, comma2 - comma1 - 1).c_str());
+
+        altitude_ = CPLAtof(value.substr(comma2 + 1).c_str());
+
+        has_altitude_ = true;
+    }
+
+    double altitude_;
+    bool has_altitude_;
+    double latitude_;
+    double longitude_;
+};
 
 static bool NormalizeLongLat(double &x, double &y)
 {
@@ -92,7 +164,7 @@ Returns:
 
 ******************************************************************************/
 
-ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
+elementPtr geom2kml(OGRGeometry *poOgrGeom, int extra)
 {
     if (!poOgrGeom)
     {
@@ -103,7 +175,7 @@ ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
     CoordinatesPtr coordinates = nullptr;
 
     // This will be the return value.
-    ElementPtr poKmlGeometry = nullptr;
+    elementPtr poKmlGeometry = nullptr;
 
     /***** Other vars *****/
     int numpoints = 0;
@@ -117,7 +189,7 @@ ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
             PointPtr poKmlPoint = nullptr;
             if (poOgrPoint->getCoordinateDimension() == 0)
             {
-                poKmlPoint = poKmlFactory->CreatePoint();
+                poKmlPoint = kmldom::Point::Make();
                 poKmlGeometry = poKmlPoint;
             }
             else
@@ -128,11 +200,13 @@ ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
                 if (!NormalizeLongLat(x, y))
                     return nullptr;
 
-                coordinates = poKmlFactory->CreateCoordinates();
-                coordinates->add_latlng(y, x);
-                poKmlPoint = poKmlFactory->CreatePoint();
+                coordinates = kmldom::Coordinates::Make();
+                coordinates->Consume(kmldom::Field::Create(
+                    kmldom::Type_value,
+                    std::to_string(y) + ", " + std::to_string(x)));
+                poKmlPoint = kmldom::Point::Make();
                 poKmlGeometry = poKmlPoint;
-                poKmlPoint->set_coordinates(coordinates);
+                poKmlPoint->Consume(coordinates);
             }
 
             break;
@@ -148,11 +222,13 @@ ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
             if (!NormalizeLongLat(x, y))
                 return nullptr;
 
-            coordinates = poKmlFactory->CreateCoordinates();
-            coordinates->add_latlngalt(y, x, z);
-            PointPtr poKmlPoint = poKmlFactory->CreatePoint();
+            coordinates = kmldom::Coordinates::Make();
+            coordinates->Consume(kmldom::Field::Create(
+                kmldom::Type_value,
+                std::to_string(y) + ", " + std::to_string(x) + ", " + std::to_string(z)));
+            PointPtr poKmlPoint = kmldom::Point::Make();
             poKmlGeometry = poKmlPoint;
-            poKmlPoint->set_coordinates(coordinates);
+            poKmlPoint->Consume(coordinates);
 
             break;
         }
@@ -187,7 +263,7 @@ ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
                 }
             }
 
-            coordinates = poKmlFactory->CreateCoordinates();
+            coordinates = kmldom::Coordinates::Make();
 
             OGRPoint point;
 
@@ -201,16 +277,18 @@ ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
                 if (!NormalizeLongLat(x, y))
                     return nullptr;
 
-                coordinates->add_latlng(y, x);
+                coordinates->Consume(kmldom::Field::Create(
+                    kmldom::Type_value,
+                    std::to_string(y) + ", " + std::to_string(x)));
             }
 
             /***** Check if its a wkbLinearRing *****/
             if (extra < 0)
             {
                 LineStringPtr poKmlLineString =
-                    poKmlFactory->CreateLineString();
+                    kmldom::LineString::Make();
                 poKmlGeometry = poKmlLineString;
-                poKmlLineString->set_coordinates(coordinates);
+                poKmlLineString->Consume(coordinates);
 
                 break;
             }
@@ -220,22 +298,22 @@ ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
 
         case wkbLinearRing:  // This case is for readability only.
         {
-            LinearRingPtr poKmlLinearRing = poKmlFactory->CreateLinearRing();
-            poKmlLinearRing->set_coordinates(coordinates);
+            LinearRingPtr poKmlLinearRing = kmldom::LinearRing::Make();
+            poKmlLinearRing->Consume(coordinates);
 
             if (!extra)
             {
                 OuterBoundaryIsPtr poKmlOuterRing =
-                    poKmlFactory->CreateOuterBoundaryIs();
-                poKmlOuterRing->set_linearring(poKmlLinearRing);
+                    kmldom::OuterBoundaryIs::Make();
+                poKmlOuterRing->Consume(poKmlLinearRing);
                 poKmlGeometry = poKmlOuterRing;
             }
             else
             {
                 InnerBoundaryIsPtr poKmlInnerRing =
-                    poKmlFactory->CreateInnerBoundaryIs();
+                    kmldom::InnerBoundaryIs::Make();
                 poKmlGeometry = poKmlInnerRing;
-                poKmlInnerRing->set_linearring(poKmlLinearRing);
+                poKmlInnerRing->Consume(poKmlLinearRing);
             }
 
             break;
@@ -271,7 +349,7 @@ ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
                 }
             }
 
-            coordinates = poKmlFactory->CreateCoordinates();
+            coordinates = kmldom::Coordinates::Make();
             OGRPoint point;
 
             for (int i = 0; i < numpoints; i++)
@@ -285,16 +363,19 @@ ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
                 if (!NormalizeLongLat(x, y))
                     return nullptr;
 
-                coordinates->add_latlngalt(y, x, z);
+                coordinates->Consume(kmldom::Field::Create(
+                    kmldom::Type_value, std::to_string(y) + ", " +
+                                            std::to_string(x) + ", " +
+                                            std::to_string(z)));
             }
 
             /***** Check if its a wkbLinearRing *****/
             if (extra < 0)
             {
                 LineStringPtr poKmlLineString =
-                    poKmlFactory->CreateLineString();
+                    kmldom::LineString::Make();
                 poKmlGeometry = poKmlLineString;
-                poKmlLineString->set_coordinates(coordinates);
+                poKmlLineString->Consume(coordinates);
 
                 break;
             }
@@ -302,22 +383,22 @@ ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
 
             // case wkbLinearRing25D: // This case is for readability only.
 
-            LinearRingPtr poKmlLinearRing = poKmlFactory->CreateLinearRing();
-            poKmlLinearRing->set_coordinates(coordinates);
+            LinearRingPtr poKmlLinearRing = kmldom::LinearRing::Make();
+            poKmlLinearRing->Consume(coordinates);
 
             if (!extra)
             {
                 OuterBoundaryIsPtr poKmlOuterRing =
-                    poKmlFactory->CreateOuterBoundaryIs();
+                    kmldom::OuterBoundaryIs::Make();
                 poKmlGeometry = poKmlOuterRing;
-                poKmlOuterRing->set_linearring(poKmlLinearRing);
+                poKmlOuterRing->Consume(poKmlLinearRing);
             }
             else
             {
                 InnerBoundaryIsPtr poKmlInnerRing =
-                    poKmlFactory->CreateInnerBoundaryIs();
+                    kmldom::InnerBoundaryIs::Make();
                 poKmlGeometry = poKmlInnerRing;
-                poKmlInnerRing->set_linearring(poKmlLinearRing);
+                poKmlInnerRing->Consume(poKmlLinearRing);
             }
 
             break;
@@ -338,26 +419,24 @@ ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
                 }
             }
 
-            PolygonPtr poKmlPolygon = poKmlFactory->CreatePolygon();
+            PolygonPtr poKmlPolygon = kmldom::Polygon::Make();
             poKmlGeometry = poKmlPolygon;
 
             OGRPolygon *poOgrPolygon = poOgrGeom->toPolygon();
-            ElementPtr poKmlTmpGeometry =
-                geom2kml(poOgrPolygon->getExteriorRing(), 0, poKmlFactory);
+            elementPtr poKmlTmpGeometry =
+                geom2kml(poOgrPolygon->getExteriorRing(), 0);
             if (!poKmlTmpGeometry)
                 return nullptr;
-            poKmlPolygon->set_outerboundaryis(
-                AsOuterBoundaryIs(poKmlTmpGeometry));
+            poKmlPolygon->Consume(poKmlTmpGeometry);
 
             const int nGeom = poOgrPolygon->getNumInteriorRings();
             for (int i = 0; i < nGeom; i++)
             {
                 poKmlTmpGeometry = geom2kml(poOgrPolygon->getInteriorRing(i),
-                                            i + 1, poKmlFactory);
+                                            i + 1);
                 if (!poKmlTmpGeometry)
                     return nullptr;
-                poKmlPolygon->add_innerboundaryis(
-                    AsInnerBoundaryIs(poKmlTmpGeometry));
+                poKmlPolygon->Consume(poKmlTmpGeometry);
             }
 
             break;
@@ -378,26 +457,24 @@ ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
                 }
             }
 
-            PolygonPtr poKmlPolygon = poKmlFactory->CreatePolygon();
+            PolygonPtr poKmlPolygon = kmldom::Polygon::Make();
             poKmlGeometry = poKmlPolygon;
 
             OGRPolygon *poOgrPolygon = poOgrGeom->toPolygon();
-            ElementPtr poKmlTmpGeometry =
-                geom2kml(poOgrPolygon->getExteriorRing(), 0, poKmlFactory);
+            elementPtr poKmlTmpGeometry =
+                geom2kml(poOgrPolygon->getExteriorRing(), 0);
             if (!poKmlTmpGeometry)
                 return nullptr;
-            poKmlPolygon->set_outerboundaryis(
-                AsOuterBoundaryIs(poKmlTmpGeometry));
+            poKmlPolygon->Consume(poKmlTmpGeometry);
 
             const int nGeom = poOgrPolygon->getNumInteriorRings();
             for (int i = 0; i < nGeom; i++)
             {
-                poKmlTmpGeometry = geom2kml(poOgrPolygon->getInteriorRing(i),
-                                            i + 1, poKmlFactory);
+                poKmlTmpGeometry =
+                    geom2kml(poOgrPolygon->getInteriorRing(i), i + 1);
                 if (!poKmlTmpGeometry)
                     return nullptr;
-                poKmlPolygon->add_innerboundaryis(
-                    AsInnerBoundaryIs(poKmlTmpGeometry));
+                poKmlPolygon->Consume(poKmlTmpGeometry);
             }
 
             break;
@@ -421,8 +498,7 @@ ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
             {
                 CPLDebug("LIBKML",
                          "Turning multiple geometry into single geometry");
-                poKmlGeometry = geom2kml(poOgrMultiGeom->getGeometryRef(0), -1,
-                                         poKmlFactory);
+                poKmlGeometry = geom2kml(poOgrMultiGeom->getGeometryRef(0), -1);
                 if (!poKmlGeometry)
                     return nullptr;
             }
@@ -436,17 +512,16 @@ ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
                 }
 
                 MultiGeometryPtr poKmlMultiGeometry =
-                    poKmlFactory->CreateMultiGeometry();
+                    kmldom::MultiGeometry::Make();
                 poKmlGeometry = poKmlMultiGeometry;
 
                 for (int i = 0; i < nGeom; i++)
                 {
-                    ElementPtr poKmlTmpGeometry = geom2kml(
-                        poOgrMultiGeom->getGeometryRef(i), -1, poKmlFactory);
+                    elementPtr poKmlTmpGeometry = geom2kml(
+                        poOgrMultiGeom->getGeometryRef(i), -1);
                     if (!poKmlTmpGeometry)
                         return nullptr;
-                    poKmlMultiGeometry->add_geometry(
-                        AsGeometry(std::move(poKmlTmpGeometry)));
+                    poKmlMultiGeometry->Consume(poKmlTmpGeometry);
                 }
             }
 
@@ -461,6 +536,7 @@ ElementPtr geom2kml(OGRGeometry *poOgrGeom, int extra, KmlFactory *poKmlFactory)
     return poKmlGeometry;
 }
 
+
 /******************************************************************************
  Recursive function to read a kml geometry and translate to ogr.
 
@@ -473,7 +549,7 @@ Returns:
 
 ******************************************************************************/
 
-static OGRGeometry *kml2geom_rec(const GeometryPtr &poKmlGeometry,
+static OGRGeometry *kml2geom_rec(const elementPtr poKmlGeometry,
                                  OGRSpatialReference *poOgrSRS)
 {
     /***** ogr geom vars *****/
@@ -489,31 +565,21 @@ static OGRGeometry *kml2geom_rec(const GeometryPtr &poKmlGeometry,
     {
         case kmldom::Type_Point:
         {
-            PointPtr poKmlPoint = AsPoint(poKmlGeometry);
-            if (poKmlPoint->has_coordinates())
+            PointPtr poKmlPoint = std::static_pointer_cast<kmldom::Point>(poKmlGeometry);
+            if (poKmlPoint->has_Coordinates())
             {
-                CoordinatesPtr poKmlCoordinates = poKmlPoint->get_coordinates();
-                const size_t nCoords =
-                    poKmlCoordinates->get_coordinates_array_size();
-                if (nCoords > 0)
-                {
-                    const Vec3 oKmlVec =
-                        poKmlCoordinates->get_coordinates_array_at(0);
+                CoordinatesPtr poKmlCoordinates = poKmlPoint->get_Coordinates();
+                const KmlCoordinate oKmlVec(poKmlCoordinates->get_value());
 
-                    if (oKmlVec.has_altitude())
-                        poOgrPoint = new OGRPoint(oKmlVec.get_longitude(),
-                                                  oKmlVec.get_latitude(),
-                                                  oKmlVec.get_altitude());
-                    else
-                        poOgrPoint = new OGRPoint(oKmlVec.get_longitude(),
-                                                  oKmlVec.get_latitude());
-
-                    poOgrGeometry = poOgrPoint;
-                }
+                if (oKmlVec.has_altitude())
+                    poOgrPoint = new OGRPoint(oKmlVec.get_longitude(),
+                                                oKmlVec.get_latitude(),
+                                                oKmlVec.get_altitude());
                 else
-                {
-                    poOgrGeometry = new OGRPoint();
-                }
+                    poOgrPoint = new OGRPoint(oKmlVec.get_longitude(),
+                                                oKmlVec.get_latitude());
+
+                poOgrGeometry = poOgrPoint;
             }
             else
             {
@@ -524,27 +590,21 @@ static OGRGeometry *kml2geom_rec(const GeometryPtr &poKmlGeometry,
         }
         case kmldom::Type_LineString:
         {
-            LineStringPtr poKmlLineString = AsLineString(poKmlGeometry);
+            LineStringPtr poKmlLineString = std::static_pointer_cast<kmldom::LineString>(poKmlGeometry);
             poOgrLineString = new OGRLineString();
-            if (poKmlLineString->has_coordinates())
+            if (poKmlLineString->has_Coordinates())
             {
                 CoordinatesPtr poKmlCoordinates =
-                    poKmlLineString->get_coordinates();
+                poKmlLineString->get_Coordinates();
 
-                const size_t nCoords =
-                    poKmlCoordinates->get_coordinates_array_size();
-                for (size_t i = 0; i < nCoords; i++)
-                {
-                    const Vec3 oKmlVec =
-                        poKmlCoordinates->get_coordinates_array_at(i);
-                    if (oKmlVec.has_altitude())
-                        poOgrLineString->addPoint(oKmlVec.get_longitude(),
-                                                  oKmlVec.get_latitude(),
-                                                  oKmlVec.get_altitude());
-                    else
-                        poOgrLineString->addPoint(oKmlVec.get_longitude(),
-                                                  oKmlVec.get_latitude());
-                }
+                const KmlCoordinate oKmlVec(poKmlCoordinates->get_value());
+                if (oKmlVec.has_altitude())
+                    poOgrLineString->addPoint(oKmlVec.get_longitude(),
+                                                oKmlVec.get_latitude(),
+                                                oKmlVec.get_altitude());
+                else
+                    poOgrLineString->addPoint(oKmlVec.get_longitude(),
+                                                oKmlVec.get_latitude());
             }
             poOgrGeometry = poOgrLineString;
 
@@ -552,27 +612,21 @@ static OGRGeometry *kml2geom_rec(const GeometryPtr &poKmlGeometry,
         }
         case kmldom::Type_LinearRing:
         {
-            LinearRingPtr poKmlLinearRing = AsLinearRing(poKmlGeometry);
+            LinearRingPtr poKmlLinearRing = std::static_pointer_cast<kmldom::LinearRing>(poKmlGeometry);
             poOgrLinearRing = new OGRLinearRing();
-            if (poKmlLinearRing->has_coordinates())
+            if (poKmlLinearRing->has_Coordinates())
             {
                 CoordinatesPtr poKmlCoordinates =
-                    poKmlLinearRing->get_coordinates();
+                poKmlLinearRing->get_Coordinates();
 
-                const size_t nCoords =
-                    poKmlCoordinates->get_coordinates_array_size();
-                for (size_t i = 0; i < nCoords; i++)
-                {
-                    const Vec3 oKmlVec =
-                        poKmlCoordinates->get_coordinates_array_at(i);
-                    if (oKmlVec.has_altitude())
-                        poOgrLinearRing->addPoint(oKmlVec.get_longitude(),
-                                                  oKmlVec.get_latitude(),
-                                                  oKmlVec.get_altitude());
-                    else
-                        poOgrLinearRing->addPoint(oKmlVec.get_longitude(),
-                                                  oKmlVec.get_latitude());
-                }
+                const KmlCoordinate oKmlVec(poKmlCoordinates->get_value());
+                if (oKmlVec.has_altitude())
+                    poOgrLinearRing->addPoint(oKmlVec.get_longitude(),
+                                                oKmlVec.get_latitude(),
+                                                oKmlVec.get_altitude());
+                else
+                    poOgrLinearRing->addPoint(oKmlVec.get_longitude(),
+                                                oKmlVec.get_latitude());
             }
             poOgrGeometry = poOgrLinearRing;
 
@@ -580,15 +634,15 @@ static OGRGeometry *kml2geom_rec(const GeometryPtr &poKmlGeometry,
         }
         case kmldom::Type_Polygon:
         {
-            PolygonPtr poKmlPolygon = AsPolygon(poKmlGeometry);
+            PolygonPtr poKmlPolygon = std::static_pointer_cast<kmldom::Polygon>(poKmlGeometry);
 
             poOgrPolygon = new OGRPolygon();
-            if (poKmlPolygon->has_outerboundaryis())
+            if (poKmlPolygon->has_OuterBoundaryIs())
             {
                 OuterBoundaryIsPtr poKmlOuterRing =
-                    poKmlPolygon->get_outerboundaryis();
+                    poKmlPolygon->get_OuterBoundaryIs();
                 LinearRingPtr poKmlLinearRing =
-                    poKmlOuterRing->get_linearring();
+                    poKmlOuterRing->get_LinearRing();
                 if (poKmlLinearRing)
                 {
                     poOgrTmpGeometry = kml2geom_rec(poKmlLinearRing, poOgrSRS);
@@ -598,13 +652,13 @@ static OGRGeometry *kml2geom_rec(const GeometryPtr &poKmlGeometry,
                 }
             }
             const size_t nRings =
-                poKmlPolygon->get_innerboundaryis_array_size();
+                poKmlPolygon->get_InnerBoundaryIs_array_size();
             for (size_t i = 0; i < nRings; i++)
             {
                 InnerBoundaryIsPtr poKmlInnerRing =
-                    poKmlPolygon->get_innerboundaryis_array_at(i);
+                    poKmlPolygon->get_InnerBoundaryIs_array_at(i);
                 LinearRingPtr poKmlLinearRing =
-                    poKmlInnerRing->get_linearring();
+                    poKmlInnerRing->get_LinearRing();
                 if (poKmlLinearRing)
                 {
                     poOgrTmpGeometry = kml2geom_rec(poKmlLinearRing, poOgrSRS);
@@ -620,25 +674,17 @@ static OGRGeometry *kml2geom_rec(const GeometryPtr &poKmlGeometry,
         case kmldom::Type_MultiGeometry:
         {
             MultiGeometryPtr poKmlMultiGeometry =
-                AsMultiGeometry(poKmlGeometry);
-            const size_t nGeom = poKmlMultiGeometry->get_geometry_array_size();
+                std::static_pointer_cast<kmldom::MultiGeometry>(poKmlGeometry);
+            const size_t nGeom = poKmlMultiGeometry->get_Geometry_array_size();
 
             // Detect subgeometry type to instantiate appropriate
             // multi geometry type.
-            kmldom::KmlDomType type = kmldom::Type_Unknown;
+            kmldom::KmlDomType type;
             for (size_t i = 0; i < nGeom; i++)
             {
-                GeometryPtr poKmlTmpGeometry =
-                    poKmlMultiGeometry->get_geometry_array_at(i);
-                if (type == kmldom::Type_Unknown)
-                {
-                    type = poKmlTmpGeometry->Type();
-                }
-                else if (type != poKmlTmpGeometry->Type())
-                {
-                    type = kmldom::Type_Unknown;
-                    break;
-                }
+                elementPtr poKmlTmpGeometry =
+                    poKmlMultiGeometry->get_Geometry_array_at(i);
+                type = poKmlTmpGeometry->Type();
             }
 
             if (type == kmldom::Type_Point)
@@ -652,8 +698,8 @@ static OGRGeometry *kml2geom_rec(const GeometryPtr &poKmlGeometry,
 
             for (size_t i = 0; i < nGeom; i++)
             {
-                GeometryPtr poKmlTmpGeometry =
-                    poKmlMultiGeometry->get_geometry_array_at(i);
+                elementPtr poKmlTmpGeometry =
+                    poKmlMultiGeometry->get_Geometry_array_at(i);
                 poOgrTmpGeometry = kml2geom_rec(poKmlTmpGeometry, poOgrSRS);
 
                 poOgrMultiGeometry->addGeometryDirectly(poOgrTmpGeometry);
@@ -663,19 +709,19 @@ static OGRGeometry *kml2geom_rec(const GeometryPtr &poKmlGeometry,
         }
         case kmldom::Type_GxTrack:
         {
-            GxTrackPtr poKmlGxTrack = AsGxTrack(poKmlGeometry);
+            GxTrackPtr poKmlGxTrack = std::static_pointer_cast<kmldom::GxTrack>(poKmlGeometry);
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wnull-dereference"
 #endif
-            const size_t nCoords = poKmlGxTrack->get_gx_coord_array_size();
+            const size_t nCoords = poKmlGxTrack->get_GxCoord_array_size();
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
             poOgrLineString = new OGRLineString();
             for (size_t i = 0; i < nCoords; i++)
             {
-                const Vec3 oKmlVec = poKmlGxTrack->get_gx_coord_array_at(i);
+                const KmlCoordinate oKmlVec(poKmlGxTrack->get_GxCoord_array_at(i)->get_value());
                 if (oKmlVec.has_altitude())
                     poOgrLineString->addPoint(oKmlVec.get_longitude(),
                                               oKmlVec.get_latitude(),
@@ -689,12 +735,13 @@ static OGRGeometry *kml2geom_rec(const GeometryPtr &poKmlGeometry,
         }
         case kmldom::Type_GxMultiTrack:
         {
-            GxMultiTrackPtr poKmlGxMultiTrack = AsGxMultiTrack(poKmlGeometry);
+            GxMultiTrackPtr poKmlGxMultiTrack =
+                std::static_pointer_cast<kmldom::GxMultiTrack>(poKmlGeometry);
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wnull-dereference"
 #endif
-            const size_t nGeom = poKmlGxMultiTrack->get_gx_track_array_size();
+            const size_t nGeom = poKmlGxMultiTrack->get_GxTrack_array_size();
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
@@ -702,12 +749,12 @@ static OGRGeometry *kml2geom_rec(const GeometryPtr &poKmlGeometry,
             for (size_t j = 0; j < nGeom; j++)
             {
                 GxTrackPtr poKmlGxTrack =
-                    poKmlGxMultiTrack->get_gx_track_array_at(j);
-                const size_t nCoords = poKmlGxTrack->get_gx_coord_array_size();
+                    poKmlGxMultiTrack->get_GxTrack_array_at(j);
+                const size_t nCoords = poKmlGxTrack->get_GxCoord_array_size();
                 poOgrLineString = new OGRLineString();
                 for (size_t i = 0; i < nCoords; i++)
                 {
-                    const Vec3 oKmlVec = poKmlGxTrack->get_gx_coord_array_at(i);
+                    const KmlCoordinate oKmlVec(poKmlGxTrack->get_GxCoord_array_at(i)->get_value());
                     if (oKmlVec.has_altitude())
                         poOgrLineString->addPoint(oKmlVec.get_longitude(),
                                                   oKmlVec.get_latitude(),
@@ -737,15 +784,15 @@ static OGRGeometry *kml2geom_rec(const GeometryPtr &poKmlGeometry,
 static OGRGeometry *kml2geom_latlonbox_int(const LatLonBoxPtr &poKmlLatLonBox,
                                            OGRSpatialReference *poOgrSRS)
 {
-    if (!poKmlLatLonBox->has_north() || !poKmlLatLonBox->has_south() ||
-        !poKmlLatLonBox->has_east() || !poKmlLatLonBox->has_west())
+    if (!poKmlLatLonBox->has_North() || !poKmlLatLonBox->has_South() ||
+        !poKmlLatLonBox->has_East() || !poKmlLatLonBox->has_West())
     {
         return nullptr;
     }
-    const double north = poKmlLatLonBox->get_north();
-    const double south = poKmlLatLonBox->get_south();
-    const double east = poKmlLatLonBox->get_east();
-    const double west = poKmlLatLonBox->get_west();
+    const double north = std::stod(poKmlLatLonBox->get_North()->get_value());
+    const double south = std::stod(poKmlLatLonBox->get_South()->get_value());
+    const double east = std::stod(poKmlLatLonBox->get_East()->get_value());
+    const double west = std::stod(poKmlLatLonBox->get_West()->get_value());
 
     OGRLinearRing *poOgrRing = new OGRLinearRing();
     poOgrRing->addPoint(east, north, 0.0);
@@ -765,25 +812,22 @@ static OGRGeometry *
 kml2geom_latlonquad_int(const GxLatLonQuadPtr &poKmlLatLonQuad,
                         OGRSpatialReference *poOgrSRS)
 {
-    if (!poKmlLatLonQuad->has_coordinates())
+    if (!poKmlLatLonQuad->has_Coordinates())
         return nullptr;
 
-    const CoordinatesPtr &poKmlCoordinates = poKmlLatLonQuad->get_coordinates();
+    const CoordinatesPtr &poKmlCoordinates = poKmlLatLonQuad->get_Coordinates();
 
     OGRLinearRing *poOgrLinearRing = new OGRLinearRing();
 
-    size_t nCoords = poKmlCoordinates->get_coordinates_array_size();
-    for (size_t i = 0; i < nCoords; i++)
-    {
-        Vec3 oKmlVec = poKmlCoordinates->get_coordinates_array_at(i);
-        if (oKmlVec.has_altitude())
-            poOgrLinearRing->addPoint(oKmlVec.get_longitude(),
-                                      oKmlVec.get_latitude(),
-                                      oKmlVec.get_altitude());
-        else
-            poOgrLinearRing->addPoint(oKmlVec.get_longitude(),
-                                      oKmlVec.get_latitude());
-    }
+    KmlCoordinate oKmlVec(poKmlCoordinates->get_value());
+    if (oKmlVec.has_altitude())
+        poOgrLinearRing->addPoint(oKmlVec.get_longitude(),
+                                    oKmlVec.get_latitude(),
+                                    oKmlVec.get_altitude());
+    else
+        poOgrLinearRing->addPoint(oKmlVec.get_longitude(),
+                                    oKmlVec.get_latitude());
+
     poOgrLinearRing->closeRings();
 
     OGRPolygon *poOgrPolygon = new OGRPolygon();
@@ -805,7 +849,7 @@ Returns:
 
 ******************************************************************************/
 
-OGRGeometry *kml2geom(GeometryPtr poKmlGeometry, OGRSpatialReference *poOgrSRS)
+OGRGeometry *kml2geom(elementPtr poKmlGeometry, OGRSpatialReference *poOgrSRS)
 {
     /***** Get the geometry *****/
     OGRGeometry *poOgrGeometry =

@@ -17,8 +17,7 @@
 
 kmldom::StylePtr addstylestring2kml(const char *stylestring,
                                     kmldom::StylePtr poKmlStyle,
-                                    kmldom::KmlFactory *poKmlFactory,
-                                    kmldom::FeaturePtr poKmlFeature);
+                                    kmldom::elementPtr poKmlFeature);
 
 /******************************************************************************
  kml2stylemgr
@@ -30,14 +29,14 @@ void kml2stylestring(kmldom::StylePtr poKmlStyle, OGRStyleMgr *poOgrSM);
  Functions to follow the kml stylemap if one exists.
 ******************************************************************************/
 
-kmldom::StyleSelectorPtr
-StyleFromStyleSelector(const kmldom::StyleSelectorPtr &styleselector,
+kmldom::elementPtr
+StyleFromStyleSelector(const kmldom::elementPtr &styleselector,
                        OGRStyleTable *poStyleTable);
 
-kmldom::StyleSelectorPtr StyleFromStyleURL(const std::string &styleurl,
+kmldom::elementPtr StyleFromStyleURL(const std::string &styleurl,
                                            OGRStyleTable *poStyleTable);
 
-kmldom::StyleSelectorPtr StyleFromStyleMap(const kmldom::StyleMapPtr &stylemap,
+kmldom::elementPtr StyleFromStyleMap(const kmldom::StyleMapPtr &stylemap,
                                            OGRStyleTable *poStyleTable);
 
 /******************************************************************************
@@ -52,17 +51,15 @@ void ParseStyles(kmldom::DocumentPtr poKmlDocument,
 ******************************************************************************/
 
 void styletable2kml(OGRStyleTable *poOgrStyleTable,
-                    kmldom::KmlFactory *poKmlFactory,
-                    kmldom::ContainerPtr poKmlContainer,
+                    kmldom::elementPtr poKmlContainer,
                     CSLConstList papszOptions = nullptr);
 
 /******************************************************************************
  Function to add a ListStyle and select it to a container.
 ******************************************************************************/
 
-void createkmlliststyle(kmldom::KmlFactory *poKmlFactory,
-                        const char *pszBaseName,
-                        kmldom::ContainerPtr poKmlLayerContainer,
+void createkmlliststyle(const char *pszBaseName,
+                        kmldom::elementPtr poKmlLayerContainer,
                         kmldom::DocumentPtr poKmlDocument,
                         const CPLString &osListStyleType,
                         const CPLString &osListStyleIconHref);

@@ -26,17 +26,16 @@
 
 using kmldom::CameraPtr;
 using kmldom::ChangePtr;
-using kmldom::ContainerPtr;
 using kmldom::CreatePtr;
 using kmldom::DataPtr;
 using kmldom::DeletePtr;
 using kmldom::DocumentPtr;
-using kmldom::ElementPtr;
+using kmldom::elementPtr;
 using kmldom::ExtendedDataPtr;
-using kmldom::FeaturePtr;
+using kmldom::featurePtr;
+using kmldom::FolderPtr;
 using kmldom::GroundOverlayPtr;
 using kmldom::IconPtr;
-using kmldom::KmlFactory;
 using kmldom::KmlPtr;
 using kmldom::LatLonAltBoxPtr;
 using kmldom::LodPtr;
@@ -47,7 +46,7 @@ using kmldom::SchemaDataPtr;
 using kmldom::ScreenOverlayPtr;
 using kmldom::SimpleFieldPtr;
 using kmldom::UpdatePtr;
-using kmlengine::Bbox;
+using kmlconvenience::BboxPtr;
 
 /************************************************************************/
 /*                    OGRLIBKMLGetSanitizedNCName()                     */
@@ -104,14 +103,13 @@ CPLString OGRLIBKMLGetSanitizedNCName(const char *pszName)
 OGRLIBKMLLayer::OGRLIBKMLLayer(
     const char *pszLayerName, OGRwkbGeometryType eGType,
     const OGRSpatialReference *poSRSIn, OGRLIBKMLDataSource *poOgrDS,
-    ElementPtr poKmlRoot, ContainerPtr poKmlContainer, UpdatePtr poKmlUpdate,
+    elementPtr poKmlRoot, elementPtr poKmlContainer, UpdatePtr poKmlUpdate,
     const char *pszFileName, bool bNew, bool bUpdateIn)
     : m_bNew(bNew), bUpdate(bUpdateIn), m_pszName(CPLStrdup(pszLayerName)),
       m_pszFileName(CPLStrdup(pszFileName)),
-      m_poKmlLayer(std::move(poKmlContainer)),  // Store the layers container.
-      m_poKmlLayerRoot(
-          std::move(poKmlRoot)),  // Store the root element pointer.
-      m_poKmlUpdate(std::move(poKmlUpdate)), m_poOgrDS(poOgrDS),
+      m_poKmlLayer(poKmlContainer),  // Store the layers container.
+      m_poKmlLayerRoot(poKmlRoot),  // Store the root element pointer.
+      m_poKmlUpdate(poKmlUpdate), m_poOgrDS(poOgrDS),
       m_poOgrFeatureDefn(new OGRFeatureDefn(pszLayerName)),
       m_poKmlSchema(nullptr), m_poOgrSRS(new OGRSpatialReference(nullptr)),
       m_bReadGroundOverlay(
@@ -175,7 +173,14 @@ OGRLIBKMLLayer::OGRLIBKMLLayer(
     if (!bNew)
     {
         /***** get the number of features on the layer *****/
-        nFeatures = static_cast<int>(m_poKmlLayer->get_feature_array_size());
+        if (m_poKmlLayer->Type() == kmldom::Type_Document)
+            nFeatures = static_cast<int>(
+                std::static_pointer_cast<kmldom::Document>(m_poKmlLayer)
+                    ->get_Feature_array_size());
+        else if (m_poKmlLayer->Type() == kmldom::Type_Folder)
+            nFeatures = static_cast<int>(
+                std::static_pointer_cast<kmldom::Folder>(m_poKmlLayer)
+                    ->get_Feature_array_size());
 
         /***** id field *****/
         OGRFieldDefn oOgrFieldId(m_oFieldConfig.idfield, OFTString);
@@ -230,24 +235,24 @@ OGRLIBKMLLayer::OGRLIBKMLLayer(
         m_poOgrFeatureDefn->AddFieldDefn(&oOgrFieldIcon);
 
         /***** get the styles *****/
-        if (m_poKmlLayer->IsA(kmldom::Type_Document))
-            ParseStyles(AsDocument(m_poKmlLayer), &m_poStyleTable);
+        if (m_poKmlLayer->Type() == kmldom::Type_Document)
+            ParseStyles(std::static_pointer_cast<kmldom::Document>(m_poKmlLayer), &m_poStyleTable);
 
         bool bCanSetKmlSchema = true;
 
         std::set<std::string> oSetSimpleFields;
 
         /***** get the schema if the layer is a Document *****/
-        if (m_poKmlLayer->IsA(kmldom::Type_Document))
+        if (m_poKmlLayer->Type() == kmldom::Type_Document)
         {
-            DocumentPtr poKmlDocument = AsDocument(m_poKmlLayer);
+            DocumentPtr poKmlDocument = std::static_pointer_cast<kmldom::Document>(m_poKmlLayer);
 
-            if (poKmlDocument->get_schema_array_size())
+            if (poKmlDocument->get_Schema_array_size())
             {
-                for (size_t i = 0; i < poKmlDocument->get_schema_array_size();
+                for (size_t i = 0; i < poKmlDocument->get_Schema_array_size();
                      i++)
                 {
-                    auto schema = poKmlDocument->get_schema_array_at(i);
+                    auto schema = poKmlDocument->get_Schema_array_at(i);
                     if (bCanSetKmlSchema && !m_poKmlSchema)
                     {
                         m_poKmlSchema = schema;
@@ -272,7 +277,7 @@ OGRLIBKMLLayer::OGRLIBKMLLayer(
             bool bHasTilt = false;
             bool bHasRoll = false;
             bool bHasSnippet = false;
-            FeaturePtr poKmlFeature = nullptr;
+            elementPtr poKmlFeature = nullptr;
             const bool bLaunderFieldNames = CPLTestBool(
                 CPLGetConfigOption("LIBKML_LAUNDER_FIELD_NAMES", "YES"));
             std::set<std::string> oSetSchemaAlreadyVisited;
@@ -280,33 +285,41 @@ OGRLIBKMLLayer::OGRLIBKMLLayer(
             /***** find the first placemark *****/
             for (iFeature = 0; iFeature < nFeatures; iFeature++)
             {
-                poKmlFeature = m_poKmlLayer->get_feature_array_at(iFeature);
+                if (poKmlFeature->Type() == kmldom::Type_Document)
+                    poKmlFeature =
+                        std::static_pointer_cast<kmldom::Document>(m_poKmlLayer)
+                            ->get_Feature_array_at(iFeature);
+                else if (poKmlFeature->Type() == kmldom::Type_Folder)
+                    poKmlFeature =
+                        std::static_pointer_cast<kmldom::Folder>(m_poKmlLayer)
+                            ->get_Feature_array_at(iFeature);
 
                 if (poKmlFeature->Type() == kmldom::Type_Placemark)
                 {
-                    PlacemarkPtr poKmlPlacemark = AsPlacemark(poKmlFeature);
-                    if (!poKmlPlacemark->has_geometry() &&
-                        poKmlPlacemark->has_abstractview() &&
-                        poKmlPlacemark->get_abstractview()->IsA(
-                            kmldom::Type_Camera))
+                    PlacemarkPtr poKmlPlacemark = std::static_pointer_cast<kmldom::Placemark>(poKmlFeature);
+                    if (!poKmlPlacemark->has_LinearRing() &&
+                        !poKmlPlacemark->has_LineString() &&
+                        !poKmlPlacemark->has_MultiGeometry() &&
+                        !poKmlPlacemark->has_Point() &&
+                        !poKmlPlacemark->has_Polygon() &&
+                        poKmlPlacemark->has_Camera())
                     {
-                        const CameraPtr &camera =
-                            AsCamera(poKmlPlacemark->get_abstractview());
-                        if (camera->has_heading() && !bHasHeading)
+                        const CameraPtr camera = poKmlPlacemark->get_Camera();
+                        if (camera->has_Heading() && !bHasHeading)
                         {
                             bHasHeading = true;
                             OGRFieldDefn oOgrField(m_oFieldConfig.headingfield,
                                                    OFTReal);
                             m_poOgrFeatureDefn->AddFieldDefn(&oOgrField);
                         }
-                        if (camera->has_tilt() && !bHasTilt)
+                        if (camera->has_Tilt() && !bHasTilt)
                         {
                             bHasTilt = true;
                             OGRFieldDefn oOgrField(m_oFieldConfig.tiltfield,
                                                    OFTReal);
                             m_poOgrFeatureDefn->AddFieldDefn(&oOgrField);
                         }
-                        if (camera->has_roll() && !bHasRoll)
+                        if (camera->has_Roll() && !bHasRoll)
                         {
                             bHasRoll = true;
                             OGRFieldDefn oOgrField(m_oFieldConfig.rollfield,
@@ -315,20 +328,20 @@ OGRLIBKMLLayer::OGRLIBKMLLayer(
                         }
                     }
 
-                    if (poKmlFeature->has_extendeddata())
+                    if (std::static_pointer_cast<kmldom::feature>(poKmlFeature)->has_ExtendedData())
                     {
                         const ExtendedDataPtr poKmlExtendedData =
-                            poKmlFeature->get_extendeddata();
+                            std::static_pointer_cast<kmldom::feature>(poKmlFeature)->get_ExtendedData();
 
-                        if (poKmlExtendedData->get_schemadata_array_size() > 0)
+                        if (poKmlExtendedData->get_SchemaData_array_size() > 0)
                         {
                             const SchemaDataPtr poKmlSchemaData =
-                                poKmlExtendedData->get_schemadata_array_at(0);
+                                poKmlExtendedData->get_SchemaData_array_at(0);
 
-                            if (poKmlSchemaData->has_schemaurl())
+                            if (poKmlSchemaData->has_schemaUrl())
                             {
                                 std::string oKmlSchemaUrl =
-                                    poKmlSchemaData->get_schemaurl();
+                                    poKmlSchemaData->get_schemaUrl();
                                 if (oSetSchemaAlreadyVisited.find(
                                         oKmlSchemaUrl) ==
                                     oSetSchemaAlreadyVisited.end())
@@ -357,14 +370,14 @@ OGRLIBKMLLayer::OGRLIBKMLLayer(
                                 }
                             }
                         }
-                        else if (poKmlExtendedData->get_data_array_size() > 0)
+                        else if (poKmlExtendedData->get_Data_array_size() > 0)
                         {
                             const size_t nDataArraySize =
-                                poKmlExtendedData->get_data_array_size();
+                                poKmlExtendedData->get_Data_array_size();
                             for (size_t i = 0; i < nDataArraySize; i++)
                             {
                                 const DataPtr &data =
-                                    poKmlExtendedData->get_data_array_at(i);
+                                    poKmlExtendedData->get_Data_array_at(i);
                                 if (data->has_name())
                                 {
                                     CPLString osName =
@@ -401,7 +414,8 @@ OGRLIBKMLLayer::OGRLIBKMLLayer(
                         }
                     }
                 }
-                if (!bHasSnippet && poKmlFeature->has_snippet())
+                if (!bHasSnippet &&
+                    std::static_pointer_cast<kmldom::feature>(poKmlFeature)->has_Snippet())
                 {
                     bHasSnippet = true;
                     OGRFieldDefn oOgrField(m_oFieldConfig.snippetfield,
@@ -461,8 +475,16 @@ OGRFeature *OGRLIBKMLLayer::GetNextRawFeature()
         }
 
         /***** get the next kml feature in the container *****/
-        const FeaturePtr poKmlFeature =
-            m_poKmlLayer->get_feature_array_at(iFeature++);
+        elementPtr poKmlFeature = nullptr;
+        if (poKmlFeature->Type() == kmldom::Type_Document)
+            poKmlFeature =
+                std::static_pointer_cast<kmldom::Document>(m_poKmlLayer)
+                    ->get_Feature_array_at(iFeature++);
+        else if (poKmlFeature->Type() == kmldom::Type_Folder)
+            poKmlFeature =
+                std::static_pointer_cast<kmldom::Folder>(m_poKmlLayer)
+                    ->get_Feature_array_at(iFeature++);
+
         if (poKmlFeature->has_id())
             id = poKmlFeature->get_id();
 
@@ -470,17 +492,19 @@ OGRFeature *OGRLIBKMLLayer::GetNextRawFeature()
         switch (poKmlFeature->Type())
         {
             case kmldom::Type_Placemark:
-                poOgrFeature = kml2feat(AsPlacemark(poKmlFeature), m_poOgrDS,
-                                        this, m_poOgrFeatureDefn, m_poOgrSRS,
-                                        m_oMapSimpleFieldNameToOgrFieldIx);
+                poOgrFeature = kml2feat(
+                    std::static_pointer_cast<kmldom::Placemark>(poKmlFeature),
+                    m_poOgrDS, this, m_poOgrFeatureDefn, m_poOgrSRS,
+                    m_oMapSimpleFieldNameToOgrFieldIx);
                 break;
 
             case kmldom::Type_GroundOverlay:
                 if (m_bReadGroundOverlay)
                 {
                     poOgrFeature = kmlgroundoverlay2feat(
-                        AsGroundOverlay(poKmlFeature), m_poOgrDS, this,
-                        m_poOgrFeatureDefn, m_poOgrSRS,
+                        std::static_pointer_cast<kmldom::GroundOverlay>(
+                            poKmlFeature),
+                        m_poOgrDS, this, m_poOgrFeatureDefn, m_poOgrSRS,
                         m_oMapSimpleFieldNameToOgrFieldIx);
                 }
                 break;
@@ -604,9 +628,8 @@ OGRErr OGRLIBKMLLayer::ICreateFeature(OGRFeature *poOgrFeat)
         m_dfRegionMaxY = std::max(m_dfRegionMaxY, sEnvelope.MaxY);
     }
 
-    FeaturePtr poKmlFeature =
-        feat2kml(m_poOgrDS, this, poOgrFeat, m_poOgrDS->GetKmlFactory(),
-                 m_bUseSimpleField);
+    elementPtr poKmlFeature =
+        feat2kml(m_poOgrDS, this, poOgrFeat, m_bUseSimpleField);
     if (!poKmlFeature)
         return OGRERR_FAILURE;
 
@@ -615,22 +638,21 @@ OGRErr OGRLIBKMLLayer::ICreateFeature(OGRFeature *poOgrFeat)
 
     if (m_poKmlLayer)
     {
-        m_poKmlLayer->add_feature(poKmlFeature);
+        m_poKmlLayer->Consume(poKmlFeature);
     }
     else
     {
         CPLAssert(m_poKmlUpdate != nullptr);
-        KmlFactory *poKmlFactory = m_poOgrDS->GetKmlFactory();
-        CreatePtr poCreate = poKmlFactory->CreateCreate();
-        ContainerPtr poContainer;
+        CreatePtr poCreate = kmldom::Create::Make();
+        elementPtr poContainer;
         if (m_bUpdateIsFolder)
-            poContainer = poKmlFactory->CreateFolder();
+            poContainer = kmldom::Folder::Make();
         else
-            poContainer = poKmlFactory->CreateDocument();
-        poContainer->set_targetid(m_osSanitizedNCName);
-        poContainer->add_feature(poKmlFeature);
-        poCreate->add_container(poContainer);
-        m_poKmlUpdate->add_updateoperation(poCreate);
+            poContainer = kmldom::Document::Make();
+        poContainer->Consume(kmldom::Field::Create(kmldom::Type_targetId, m_osSanitizedNCName));
+        poContainer->Consume(poKmlFeature);
+        poCreate->Consume(poContainer);
+        m_poKmlUpdate->Consume(poCreate);
     }
 
     /***** update the layer class count of features  *****/
@@ -647,7 +669,7 @@ OGRErr OGRLIBKMLLayer::ICreateFeature(OGRFeature *poOgrFeat)
             const char *pszId =
                 CPLSPrintf("%s." CPL_FRMT_GIB, m_osSanitizedNCName.c_str(),
                            poOgrFeat->GetFID());
-            poKmlFeature->set_id(pszId);
+            poKmlFeature->Consume(kmldom::Field::Create(kmldom::Type_id, pszId));
         }
         m_oMapOGRIdToKmlId[poOgrFeat->GetFID()] = poKmlFeature->get_id();
         m_oMapKmlIdToOGRId[poKmlFeature->get_id()] = poOgrFeat->GetFID();
@@ -672,7 +694,7 @@ OGRErr OGRLIBKMLLayer::ICreateFeature(OGRFeature *poOgrFeat)
                 const char *pszId =
                     CPLSPrintf("%s." CPL_FRMT_GIB, m_osSanitizedNCName.c_str(),
                                poOgrFeat->GetFID());
-                poKmlFeature->set_id(pszId);
+                poKmlFeature->Consume(kmldom::Field::Create(kmldom::Type_id, pszId));
             }
         }
     }
@@ -704,19 +726,17 @@ OGRErr OGRLIBKMLLayer::ISetFeature(OGRFeature *poOgrFeat)
 
     if (m_poKmlUpdate)
     {
-        FeaturePtr poKmlFeature =
-            feat2kml(m_poOgrDS, this, poOgrFeat, m_poOgrDS->GetKmlFactory(),
-                     m_bUseSimpleField);
+        elementPtr poKmlFeature =
+            feat2kml(m_poOgrDS, this, poOgrFeat, m_bUseSimpleField);
 
-        const KmlFactory *poKmlFactory = m_poOgrDS->GetKmlFactory();
-        const ChangePtr poChange = poKmlFactory->CreateChange();
-        poChange->add_object(poKmlFeature);
-        m_poKmlUpdate->add_updateoperation(poChange);
+        const ChangePtr poChange = kmldom::Change::Make();
+        poChange->Consume(poKmlFeature);
+        m_poKmlUpdate->Consume(poChange);
 
         const char *pszId =
             CPLSPrintf("%s." CPL_FRMT_GIB, m_osSanitizedNCName.c_str(),
                        poOgrFeat->GetFID());
-        poKmlFeature->set_targetid(pszId);
+        poKmlFeature->Consume(kmldom::Field::Create(kmldom::Type_targetId, pszId));
     }
     else if (m_poKmlLayer)
     {
@@ -750,15 +770,14 @@ OGRErr OGRLIBKMLLayer::DeleteFeature(GIntBig nFIDIn)
 
     if (m_poKmlUpdate)
     {
-        KmlFactory *poKmlFactory = m_poOgrDS->GetKmlFactory();
-        DeletePtr poDelete = poKmlFactory->CreateDelete();
-        m_poKmlUpdate->add_updateoperation(poDelete);
-        PlacemarkPtr poKmlPlacemark = poKmlFactory->CreatePlacemark();
-        poDelete->add_feature(poKmlPlacemark);
+        DeletePtr poDelete = kmldom::Delete::Make();
+        m_poKmlUpdate->Consume(poDelete);
+        PlacemarkPtr poKmlPlacemark = kmldom::Placemark::Make();
+        poDelete->Consume(poKmlPlacemark);
 
         const char *pszId =
             CPLSPrintf("%s." CPL_FRMT_GIB, m_osSanitizedNCName.c_str(), nFIDIn);
-        poKmlPlacemark->set_targetid(pszId);
+        poKmlPlacemark->Consume(kmldom::Field::Create(kmldom::Type_targetId, pszId));
     }
     else if (m_poKmlLayer)
     {
@@ -772,11 +791,66 @@ OGRErr OGRLIBKMLLayer::DeleteFeature(GIntBig nFIDIn)
                 return OGRERR_NON_EXISTING_FEATURE;
         }
         const auto &osKmlId = oIter->second;
-        if (!m_poKmlLayer->DeleteFeatureById(osKmlId))
+
+        bool bDeleted = false;
+
+        if (m_poKmlLayer->Type() == kmldom::Type_Document)
+        {
+            DocumentPtr tmpDoc =
+                std::static_pointer_cast<kmldom::Document>(m_poKmlLayer);
+
+            for (size_t i = 0; i < tmpDoc->get_Feature_array_size(); ++i)
+            {
+                elementPtr poFeature = tmpDoc->get_Feature_array_at(i);
+
+                if (!poFeature->has_id())
+                    continue;
+
+                if (poFeature->get_id() != osKmlId)
+                    continue;
+
+                tmpDoc->delete_Feature_array_at(i);
+
+                bDeleted = true;
+                break;
+            }
+        }
+        else if (m_poKmlLayer->Type() == kmldom::Type_Document)
+        {
+            FolderPtr tmpFolder =
+                std::static_pointer_cast<kmldom::Folder>(m_poKmlLayer);
+
+            for (size_t i = 0; i < tmpFolder->get_Feature_array_size(); ++i)
+            {
+                elementPtr poFeature = tmpFolder->get_Feature_array_at(i);
+
+                if (!poFeature->has_id())
+                    continue;
+
+                if (poFeature->get_id() != osKmlId)
+                    continue;
+
+                tmpFolder->delete_Feature_array_at(i);
+
+                bDeleted = true;
+                break;
+            }
+        }
+
+        if (!bDeleted)
         {
             return OGRERR_NON_EXISTING_FEATURE;
         }
-        nFeatures = static_cast<int>(m_poKmlLayer->get_feature_array_size());
+
+        if (m_poKmlLayer->Type() == kmldom::Type_Document)
+            nFeatures = static_cast<int>(
+                std::static_pointer_cast<kmldom::Document>(m_poKmlLayer)
+                    ->get_Feature_array_size());
+        else if (m_poKmlLayer->Type() == kmldom::Type_Folder)
+            nFeatures = static_cast<int>(
+                std::static_pointer_cast<kmldom::Folder>(m_poKmlLayer)
+                    ->get_Feature_array_size());
+
         m_oMapKmlIdToOGRId.erase(osKmlId);
         m_oMapOGRIdToKmlId.erase(oIter);
     }
@@ -810,14 +884,28 @@ GIntBig OGRLIBKMLLayer::GetFeatureCount(int bForce)
         return 0;
 
     int count = 0;
+    size_t nKmlFeatures = 0;
 
-    const size_t nKmlFeatures = m_poKmlLayer->get_feature_array_size();
+    if (m_poKmlLayer->Type() == kmldom::Type_Document)
+        nKmlFeatures = std::static_pointer_cast <
+                       kmldom::Document>(m_poKmlLayer)->get_Feature_array_size();
+    else if (m_poKmlLayer->Type() == kmldom::Type_Folder)
+        nKmlFeatures = std::static_pointer_cast <
+                       kmldom::Folder>(m_poKmlLayer)->get_Feature_array_size();
 
     /***** loop over the kml features in the container *****/
+    elementPtr poKmlFeature = nullptr;
+
     for (size_t iKmlFeature = 0; iKmlFeature < nKmlFeatures; iKmlFeature++)
     {
-        FeaturePtr poKmlFeature =
-            m_poKmlLayer->get_feature_array_at(iKmlFeature);
+        if (m_poKmlLayer->Type() == kmldom::Type_Document)
+            poKmlFeature =
+                std::static_pointer_cast<kmldom::Document>(m_poKmlLayer)
+                    ->get_Feature_array_at(iKmlFeature);
+        else if (m_poKmlLayer->Type() == kmldom::Type_Folder)
+            poKmlFeature =
+                std::static_pointer_cast<kmldom::Folder>(m_poKmlLayer)
+                    ->get_Feature_array_at(iKmlFeature);
 
         /***** what type of kml feature? *****/
         switch (poKmlFeature->Type())
@@ -852,17 +940,20 @@ GIntBig OGRLIBKMLLayer::GetFeatureCount(int bForce)
 OGRErr OGRLIBKMLLayer::IGetExtent(int iGeomField, OGREnvelope *psExtent,
                                   bool bForce)
 {
-    Bbox oKmlBbox;
+    BboxPtr oKmlBbox;
 
-    if (m_poKmlLayer &&
-        kmlengine::GetFeatureBounds(AsFeature(m_poKmlLayer), &oKmlBbox))
+    if (m_poKmlLayer)
     {
-        psExtent->MinX = oKmlBbox.get_west();
-        psExtent->MinY = oKmlBbox.get_south();
-        psExtent->MaxX = oKmlBbox.get_east();
-        psExtent->MaxY = oKmlBbox.get_north();
+        oKmlBbox = kmlconvenience::Bbox::Make(m_poKmlLayer);
+        if (oKmlBbox != nullptr)
+        {
+            psExtent->MinX = oKmlBbox->get_west();
+            psExtent->MinY = oKmlBbox->get_south();
+            psExtent->MaxX = oKmlBbox->get_east();
+            psExtent->MaxY = oKmlBbox->get_north();
 
-        return OGRERR_NONE;
+            return OGRERR_NONE;
+        }
     }
 
     return OGRLayer::IGetExtent(iGeomField, psExtent, bForce);
@@ -889,23 +980,22 @@ OGRErr OGRLIBKMLLayer::CreateField(const OGRFieldDefn *poField, int bApproxOK)
         SimpleFieldPtr poKmlSimpleField = nullptr;
 
         if ((poKmlSimpleField =
-                 FieldDef2kml(poField, m_poOgrDS->GetKmlFactory(),
+                 FieldDef2kml(poField,
                               CPL_TO_BOOL(bApproxOK), m_oFieldConfig)))
         {
             if (!m_poKmlSchema)
             {
                 /***** Create a new schema *****/
-                KmlFactory *poKmlFactory = m_poOgrDS->GetKmlFactory();
-
-                m_poKmlSchema = poKmlFactory->CreateSchema();
+                m_poKmlSchema = kmldom::Schema::Make();
 
                 /***** Set the id on the new schema *****/
                 std::string oKmlSchemaID = m_osSanitizedNCName;
                 oKmlSchemaID.append(".schema");
-                m_poKmlSchema->set_id(oKmlSchemaID);
+                m_poKmlSchema->Consume(
+                    kmldom::Field::Create(kmldom::Type_id, oKmlSchemaID));
             }
 
-            m_poKmlSchema->add_simplefield(poKmlSimpleField);
+            m_poKmlSchema->Consume(poKmlSimpleField);
         }
     }
 
@@ -962,27 +1052,26 @@ void OGRLIBKMLLayer::SetStyleTableDirectly(OGRStyleTable *poStyleTable)
     if (!bUpdate || !m_poKmlLayer)
         return;
 
-    KmlFactory *poKmlFactory = m_poOgrDS->GetKmlFactory();
-
     if (m_poStyleTable)
         delete m_poStyleTable;
 
     m_poStyleTable = poStyleTable;
 
-    if (m_poKmlLayer->IsA(kmldom::Type_Document))
+    if (m_poKmlLayer->Type() == kmldom::Type_Document)
     {
         /***** delete all the styles *****/
-        DocumentPtr poKmlDocument = AsDocument(m_poKmlLayer);
+        DocumentPtr poKmlDocument =
+            std::static_pointer_cast<kmldom::Document>(m_poKmlLayer);
         const int nKmlStyles =
-            static_cast<int>(poKmlDocument->get_schema_array_size());
+            static_cast<int>(poKmlDocument->get_Schema_array_size());
 
         for (int iKmlStyle = nKmlStyles - 1; iKmlStyle >= 0; iKmlStyle--)
         {
-            poKmlDocument->DeleteStyleSelectorAt(iKmlStyle);
+            poKmlDocument->delete_StyleSelector_array_at(iKmlStyle);
         }
 
         /***** add the new style table to the document *****/
-        styletable2kml(poStyleTable, poKmlFactory, AsContainer(poKmlDocument));
+        styletable2kml(poStyleTable, poKmlDocument);
     }
 
     /***** mark as updated *****/
@@ -1022,7 +1111,7 @@ void OGRLIBKMLLayer::SetStyleTable(OGRStyleTable *poStyleTable)
 
 bool OGRLIBKMLLayer::TestCapability(const char *pszCap) const
 {
-    int result = FALSE;
+    bool result = FALSE;
 
     // TODO(schwehr): The false statements are weird.
     if (EQUAL(pszCap, OLCRandomRead))
@@ -1030,11 +1119,24 @@ bool OGRLIBKMLLayer::TestCapability(const char *pszCap) const
     else if (EQUAL(pszCap, OLCSequentialWrite))
         result = bUpdate;
     else if (EQUAL(pszCap, OLCRandomWrite))
-        result =
-            bUpdate && (m_poKmlUpdate ||
-                        (m_poKmlLayer &&
-                         (m_poKmlLayer->get_feature_array_size() == 0 ||
-                          m_poKmlLayer->get_feature_array_at(0)->has_id())));
+        if (m_poKmlLayer->Type() == kmldom::Type_Document)
+            result = bUpdate &&
+                     (m_poKmlUpdate ||
+                      (m_poKmlLayer &&
+                       (std::static_pointer_cast<kmldom::Document>(m_poKmlLayer)
+                                ->get_Feature_array_size() == 0 ||
+                        std::static_pointer_cast<kmldom::Document>(m_poKmlLayer)
+                            ->get_Feature_array_at(0)
+                            ->has_id())));
+        else if (m_poKmlLayer->Type() == kmldom::Type_Folder)
+            result = bUpdate &&
+                     (m_poKmlUpdate ||
+                      (m_poKmlLayer &&
+                       (std::static_pointer_cast<kmldom::Folder>(m_poKmlLayer)
+                                ->get_Feature_array_size() == 0 ||
+                        std::static_pointer_cast<kmldom::Folder>(m_poKmlLayer)
+                            ->get_Feature_array_at(0)
+                            ->has_id())));
     else if (EQUAL(pszCap, OLCFastFeatureCount))
         result = FALSE;
     else if (EQUAL(pszCap, OLCFastSetNextByIndex))
@@ -1042,11 +1144,24 @@ bool OGRLIBKMLLayer::TestCapability(const char *pszCap) const
     else if (EQUAL(pszCap, OLCCreateField))
         result = bUpdate;
     else if (EQUAL(pszCap, OLCDeleteFeature))
-        result =
-            bUpdate && (m_poKmlUpdate ||
-                        (m_poKmlLayer &&
-                         (m_poKmlLayer->get_feature_array_size() == 0 ||
-                          m_poKmlLayer->get_feature_array_at(0)->has_id())));
+        if (m_poKmlLayer->Type() == kmldom::Type_Document)
+            result = bUpdate &&
+                     (m_poKmlUpdate ||
+                      (m_poKmlLayer &&
+                       (std::static_pointer_cast<kmldom::Document>(m_poKmlLayer)
+                                ->get_Feature_array_size() == 0 ||
+                        std::static_pointer_cast<kmldom::Document>(m_poKmlLayer)
+                            ->get_Feature_array_at(0)
+                            ->has_id())));
+        else if (m_poKmlLayer->Type() == kmldom::Type_Folder)
+            result = bUpdate &&
+                     (m_poKmlUpdate ||
+                      (m_poKmlLayer &&
+                       (std::static_pointer_cast<kmldom::Folder>(m_poKmlLayer)
+                                ->get_Feature_array_size() == 0 ||
+                        std::static_pointer_cast<kmldom::Folder>(m_poKmlLayer)
+                            ->get_Feature_array_at(0)
+                            ->has_id())));
     else if (EQUAL(pszCap, OLCStringsAsUTF8))
         result = TRUE;
     else if (EQUAL(pszCap, OLCZGeometries))
@@ -1086,30 +1201,50 @@ void OGRLIBKMLLayer::SetLookAt(const char *pszLookatLongitude,
                                const char *pszLookatRange,
                                const char *pszLookatAltitudeMode)
 {
-    KmlFactory *poKmlFactory = m_poOgrDS->GetKmlFactory();
-    LookAtPtr lookAt = poKmlFactory->CreateLookAt();
-    lookAt->set_latitude(CPLAtof(pszLookatLatitude));
-    lookAt->set_longitude(CPLAtof(pszLookatLongitude));
+    LookAtPtr lookAt = kmldom::LookAt::Make();
+    kmldom::LatitudePtr lat = kmldom::Latitude::Make();
+    lat->Consume(kmldom::Field::Create(kmldom::Type_value, pszLookatLatitude));
+    lookAt->Consume(lat);
+    kmldom::LongitudePtr lon = kmldom::Longitude::Make();
+    lon->Consume(kmldom::Field::Create(kmldom::Type_value, pszLookatLongitude));
+    lookAt->Consume(lon);
     if (pszLookatAltitude != nullptr)
-        lookAt->set_altitude(CPLAtof(pszLookatAltitude));
+    {
+        kmldom::AltitudePtr alt = kmldom::Altitude::Make();
+        alt->Consume(
+            kmldom::Field::Create(kmldom::Type_value, pszLookatAltitude));
+        lookAt->Consume(alt);
+    }
     if (pszLookatHeading != nullptr)
-        lookAt->set_heading(CPLAtof(pszLookatHeading));
+    {
+        kmldom::HeadingPtr head = kmldom::Heading::Make();
+        head->Consume(
+            kmldom::Field::Create(kmldom::Type_value, pszLookatHeading));
+        lookAt->Consume(head);
+    }
     if (pszLookatTilt != nullptr)
     {
         double dfTilt = CPLAtof(pszLookatTilt);
         if (dfTilt >= 0 && dfTilt <= 90)
-            lookAt->set_tilt(dfTilt);
+        {
+            kmldom::TiltPtr tilt = kmldom::Tilt::Make();
+            tilt->Consume(
+                kmldom::Field::Create(kmldom::Type_value, pszLookatTilt));
+            lookAt->Consume(tilt);
+        }
         else
             CPLError(CE_Warning, CPLE_AppDefined, "Invalid value for tilt: %s",
                      pszLookatTilt);
     }
-    lookAt->set_range(CPLAtof(pszLookatRange));
+    kmldom::RangePtr range = kmldom::Range::Make();
+    range->Consume(kmldom::Field::Create(kmldom::Type_value, pszLookatRange));
+    lookAt->Consume(range);
     if (pszLookatAltitudeMode != nullptr)
     {
         int isGX = FALSE;
         const int iAltitudeMode =
             kmlAltitudeModeFromString(pszLookatAltitudeMode, isGX);
-        if (iAltitudeMode != kmldom::ALTITUDEMODE_CLAMPTOGROUND &&
+        if (iAltitudeMode != kmldom::kmlALTITUDEMODE_CLAMPTOGROUND &&
             pszLookatAltitude == nullptr)
         {
             CPLError(CE_Warning, CPLE_AppDefined,
@@ -1118,15 +1253,19 @@ void OGRLIBKMLLayer::SetLookAt(const char *pszLookatLongitude,
         }
         else if (isGX)
         {
-            lookAt->set_gx_altitudemode(iAltitudeMode);
+            kmldom::GxAltitudeModePtr altMode = kmldom::GxAltitudeMode::Make();
+            altMode->Consume(altMode->CreateEnumField(iAltitudeMode));
+            lookAt->Consume(altMode);
         }
         else
         {
-            lookAt->set_altitudemode(iAltitudeMode);
+            kmldom::AltitudeModePtr altMode = kmldom::AltitudeMode::Make();
+            altMode->Consume(altMode->CreateEnumField(iAltitudeMode));
+            lookAt->Consume(altMode);
         }
     }
 
-    m_poKmlLayer->set_abstractview(lookAt);
+    m_poKmlLayer->Consume(lookAt);
 }
 
 /************************************************************************/
@@ -1143,39 +1282,68 @@ void OGRLIBKMLLayer::SetCamera(const char *pszCameraLongitude,
 {
     int isGX = FALSE;
     int iAltitudeMode = kmlAltitudeModeFromString(pszCameraAltitudeMode, isGX);
-    if (isGX == FALSE && iAltitudeMode == kmldom::ALTITUDEMODE_CLAMPTOGROUND)
+    if (isGX == FALSE && iAltitudeMode == kmldom::kmlALTITUDEMODE_CLAMPTOGROUND)
     {
         CPLError(CE_Warning, CPLE_AppDefined,
                  "Camera altitudeMode should be different from %s",
                  pszCameraAltitudeMode);
         return;
     }
-    KmlFactory *poKmlFactory = m_poOgrDS->GetKmlFactory();
-    CameraPtr camera = poKmlFactory->CreateCamera();
-    camera->set_latitude(CPLAtof(pszCameraLatitude));
-    camera->set_longitude(CPLAtof(pszCameraLongitude));
-    camera->set_altitude(CPLAtof(pszCameraAltitude));
+    CameraPtr camera = kmldom::Camera::Make();
+    kmldom::LatitudePtr lat = kmldom::Latitude::Make();
+    lat->Consume(kmldom::Field::Create(kmldom::Type_value, pszCameraLatitude));
+    camera->Consume(lat);
+    kmldom::LongitudePtr lon = kmldom::Longitude::Make();
+    lon->Consume(kmldom::Field::Create(kmldom::Type_value, pszCameraLongitude));
+    camera->Consume(lon);
+    kmldom::AltitudePtr alt = kmldom::Altitude::Make();
+    alt->Consume(kmldom::Field::Create(kmldom::Type_value, pszCameraAltitude));
+    camera->Consume(alt);
+
     if (pszCameraHeading != nullptr)
-        camera->set_heading(CPLAtof(pszCameraHeading));
+    {
+        kmldom::HeadingPtr head = kmldom::Heading::Make();
+        head->Consume(
+            kmldom::Field::Create(kmldom::Type_value, pszCameraHeading));
+        camera->Consume(head);
+    }
 
     if (pszCameraTilt != nullptr)
     {
         double dfTilt = CPLAtof(pszCameraTilt);
         if (dfTilt >= 0 && dfTilt <= 90)
-            camera->set_tilt(dfTilt);
+        {
+            kmldom::TiltPtr tilt = kmldom::Tilt::Make();
+            tilt->Consume(
+                kmldom::Field::Create(kmldom::Type_value, pszCameraTilt));
+            camera->Consume(tilt);
+        }
         else
             CPLError(CE_Warning, CPLE_AppDefined, "Invalid value for tilt: %s",
                      pszCameraTilt);
     }
 
     if (pszCameraRoll != nullptr)
-        camera->set_roll(CPLAtof(pszCameraRoll));
-    if (isGX)
-        camera->set_gx_altitudemode(iAltitudeMode);
-    else
-        camera->set_altitudemode(iAltitudeMode);
+    {
+        kmldom::RollPtr roll = kmldom::Roll::Make();
+        roll->Consume(kmldom::Field::Create(kmldom::Type_value, pszCameraRoll));
+        camera->Consume(roll);
+    }
 
-    m_poKmlLayer->set_abstractview(camera);
+    if (isGX)
+    {
+        kmldom::GxAltitudeModePtr altMode = kmldom::GxAltitudeMode::Make();
+        altMode->Consume(altMode->CreateEnumField(iAltitudeMode));
+        camera->Consume(altMode);
+    }
+    else
+    {
+        kmldom::AltitudeModePtr altMode = kmldom::AltitudeMode::Make();
+        altMode->Consume(altMode->CreateEnumField(iAltitudeMode));
+        camera->Consume(altMode);
+    }
+
+    m_poKmlLayer->Consume(camera);
 }
 
 /************************************************************************/
@@ -1215,66 +1383,73 @@ void OGRLIBKMLLayer::SetRegionBounds(double dfMinX, double dfMinY,
 
 void OGRLIBKMLLayer::Finalize(DocumentPtr poKmlDocument)
 {
-    KmlFactory *const poKmlFactory = m_poOgrDS->GetKmlFactory();
-
     if (m_bWriteRegion && m_dfRegionMinX < m_dfRegionMaxX)
     {
-        RegionPtr region = poKmlFactory->CreateRegion();
+        RegionPtr region = kmldom::Region::Make();
 
-        LatLonAltBoxPtr box = poKmlFactory->CreateLatLonAltBox();
-        box->set_west(m_dfRegionMinX);
-        box->set_east(m_dfRegionMaxX);
-        box->set_south(m_dfRegionMinY);
-        box->set_north(m_dfRegionMaxY);
-        region->set_latlonaltbox(box);
+        LatLonAltBoxPtr box = kmldom::LatLonAltBox::Make();
+        kmldom::WestPtr west = kmldom::West::Make();
+        west->Consume(kmldom::Field::Create(kmldom::Type_value,
+                                            m_dfRegionMinX));
+        kmldom::EastPtr east = kmldom::East::Make();
+        east->Consume(kmldom::Field::Create(kmldom::Type_value,
+                                            m_dfRegionMaxX));
+        kmldom::SouthPtr south = kmldom::South::Make();
+        south->Consume(kmldom::Field::Create(kmldom::Type_value,
+                                             m_dfRegionMinY));
+        kmldom::NorthPtr north = kmldom::North::Make();
+        north->Consume(kmldom::Field::Create(kmldom::Type_value,
+                                             m_dfRegionMaxY));
+        box->Consume(north);
+        box->Consume(east);
+        box->Consume(south);
+        box->Consume(west);
+        region->Consume(box);
 
-        LodPtr lod = poKmlFactory->CreateLod();
-        lod->set_minlodpixels(m_dfRegionMinLodPixels);
-        lod->set_maxlodpixels(m_dfRegionMaxLodPixels);
+        LodPtr lod = kmldom::Lod::Make();
+        kmldom::MinLodPixelsPtr minLod = kmldom::MinLodPixels::Make();
+        minLod->Consume(
+            kmldom::Field::Create(kmldom::Type_value, m_dfRegionMinLodPixels));
+        lod->Consume(minLod);
+        kmldom::MaxLodPixelsPtr maxLod = kmldom::MaxLodPixels::Make();
+        maxLod->Consume(kmldom::Field::Create(
+            kmldom::Type_value, m_dfRegionMaxLodPixels));
+        lod->Consume(maxLod);
         if ((m_dfRegionMinFadeExtent != 0 || m_dfRegionMaxFadeExtent != 0) &&
             m_dfRegionMinFadeExtent + m_dfRegionMaxFadeExtent <
                 m_dfRegionMaxLodPixels - m_dfRegionMinLodPixels)
         {
-            lod->set_minfadeextent(m_dfRegionMinFadeExtent);
-            lod->set_maxfadeextent(m_dfRegionMaxFadeExtent);
+            kmldom:: MinFadeExtentPtr minFade= kmldom::MinFadeExtent::Make();
+            minFade->Consume(kmldom::Field::Create(
+                kmldom::Type_value, m_dfRegionMinFadeExtent));
+            kmldom::MaxFadeExtentPtr maxFade = kmldom::MaxFadeExtent::Make();
+            maxFade->Consume(kmldom::Field::Create(
+                kmldom::Type_value, m_dfRegionMaxFadeExtent));
+            lod->Consume(maxFade);
+            lod->Consume(minFade);
         }
 
-        region->set_lod(lod);
-        m_poKmlLayer->set_region(region);
+        region->Consume(lod);
+        m_poKmlLayer->Consume(region);
     }
 
-    createkmlliststyle(poKmlFactory, GetName(), m_poKmlLayer,
-                       std::move(poKmlDocument), osListStyleType,
+    createkmlliststyle(GetName(), m_poKmlLayer,
+                       poKmlDocument, osListStyleType,
                        osListStyleIconHref);
-}
-
-/************************************************************************/
-/*                           LIBKMLGetUnits()                           */
-/************************************************************************/
-
-static int LIBKMLGetUnits(const char *pszUnits)
-{
-    if (EQUAL(pszUnits, "fraction"))
-        return kmldom::UNITS_FRACTION;
-    if (EQUAL(pszUnits, "pixels"))
-        return kmldom::UNITS_PIXELS;
-    if (EQUAL(pszUnits, "insetPixels"))
-        return kmldom::UNITS_INSETPIXELS;
-    return kmldom::UNITS_FRACTION;
 }
 
 /************************************************************************/
 /*                           LIBKMLSetVec2()                            */
 /************************************************************************/
 
-static void LIBKMLSetVec2(kmldom::Vec2Ptr vec2, const char *pszX,
+static void LIBKMLSetVec2(elementPtr vec2, const char *pszX,
                           const char *pszY, const char *pszXUnits,
                           const char *pszYUnits)
 {
+    vec2->Consume(kmldom::Field::Create(kmldom::Type_x, pszX));
+    vec2->Consume(kmldom::Field::Create(kmldom::Type_y, pszY));
     const double dfX = CPLAtof(pszX);
     const double dfY = CPLAtof(pszY);
-    vec2->set_x(dfX);
-    vec2->set_y(dfY);
     if (dfX <= 1 && dfY <= 1)
     {
         if (pszXUnits == nullptr)
@@ -1289,8 +1464,8 @@ static void LIBKMLSetVec2(kmldom::Vec2Ptr vec2, const char *pszX,
         if (pszYUnits == nullptr)
             pszYUnits = "pixels";
     }
-    vec2->set_xunits(LIBKMLGetUnits(pszXUnits));
-    vec2->set_yunits(LIBKMLGetUnits(pszYUnits));
+    vec2->Consume(kmldom::Field::Create(kmldom::Type_xUnits, pszXUnits));
+    vec2->Consume(kmldom::Field::Create(kmldom::Type_yUnits, pszYUnits));
 }
 
 /************************************************************************/
@@ -1306,49 +1481,50 @@ void OGRLIBKMLLayer::SetScreenOverlay(
     const char *pszSOSizeX, const char *pszSOSizeY, const char *pszSOSizeXUnits,
     const char *pszSOSizeYUnits)
 {
-    KmlFactory *poKmlFactory = m_poOgrDS->GetKmlFactory();
-    ScreenOverlayPtr so = poKmlFactory->CreateScreenOverlay();
+    ScreenOverlayPtr so = kmldom::ScreenOverlay::Make();
 
     if (pszSOName != nullptr)
-        so->set_name(pszSOName);
+        so->Consume(kmldom::Field::Create(kmldom::Type_name, pszSOName));
     if (pszSODescription != nullptr)
-        so->set_description(pszSODescription);
+        so->Consume(kmldom::Field::Create(kmldom::Type_Description, pszSODescription));
 
-    IconPtr icon = poKmlFactory->CreateIcon();
-    icon->set_href(pszSOHref);
-    so->set_icon(icon);
+    IconPtr icon = kmldom::Icon::Make();
+    kmldom::HrefPtr href = kmldom::Href::Make();
+    href->Consume(kmldom::Field::Create(kmldom::Type_value, pszSOHref));
+    icon->Consume(href);
+    so->Consume(icon);
 
     if (pszSOOverlayX != nullptr && pszSOOverlayY != nullptr)
     {
-        kmldom::OverlayXYPtr overlayxy = poKmlFactory->CreateOverlayXY();
+        kmldom::OverlayXYPtr overlayxy = kmldom::OverlayXY::Make();
         LIBKMLSetVec2(overlayxy, pszSOOverlayX, pszSOOverlayY,
                       pszSOOverlayXUnits, pszSOOverlayYUnits);
-        so->set_overlayxy(overlayxy);
+        so->Consume(overlayxy);
     }
 
     if (pszSOScreenX != nullptr && pszSOScreenY != nullptr)
     {
-        kmldom::ScreenXYPtr screenxy = poKmlFactory->CreateScreenXY();
+        kmldom::ScreenXYPtr screenxy = kmldom::ScreenXY::Make();
         LIBKMLSetVec2(screenxy, pszSOScreenX, pszSOScreenY, pszSOScreenXUnits,
                       pszSOScreenYUnits);
-        so->set_screenxy(screenxy);
+        so->Consume(screenxy);
     }
     else
     {
-        kmldom::ScreenXYPtr screenxy = poKmlFactory->CreateScreenXY();
+        kmldom::ScreenXYPtr screenxy = kmldom::ScreenXY::Make();
         LIBKMLSetVec2(screenxy, "0.05", "0.05", nullptr, nullptr);
-        so->set_screenxy(screenxy);
+        so->Consume(screenxy);
     }
 
     if (pszSOSizeX != nullptr && pszSOSizeY != nullptr)
     {
-        kmldom::SizePtr sizexy = poKmlFactory->CreateSize();
+        kmldom::SizePtr sizexy = kmldom::Size::Make();
         LIBKMLSetVec2(sizexy, pszSOSizeX, pszSOSizeY, pszSOSizeXUnits,
                       pszSOSizeYUnits);
-        so->set_size(sizexy);
+        so->Consume(sizexy);
     }
 
-    m_poKmlLayer->add_feature(so);
+    m_poKmlLayer->Consume(so);
 }
 
 /************************************************************************/

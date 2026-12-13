@@ -42,8 +42,8 @@ class OGRLIBKMLLayer final : public OGRLayer,
     const char *m_pszFileName;
     std::string m_osSanitizedNCName;
 
-    kmldom::ContainerPtr m_poKmlLayer;
-    kmldom::ElementPtr m_poKmlLayerRoot;
+    kmldom::elementPtr m_poKmlLayer;
+    kmldom::elementPtr m_poKmlLayerRoot;
     kmldom::UpdatePtr m_poKmlUpdate;
 
     fieldconfig m_oFieldConfig;
@@ -83,8 +83,8 @@ class OGRLIBKMLLayer final : public OGRLayer,
   public:
     OGRLIBKMLLayer(const char *pszLayerName, OGRwkbGeometryType eGType,
                    const OGRSpatialReference *poSRSIn,
-                   OGRLIBKMLDataSource *poOgrDS, kmldom::ElementPtr poKmlRoot,
-                   kmldom::ContainerPtr poKmlContainer,
+                   OGRLIBKMLDataSource *poOgrDS, kmldom::elementPtr poKmlRoot,
+                   kmldom::elementPtr poKmlContainer,
                    kmldom::UpdatePtr poKmlUpdate, const char *pszFileName,
                    bool bNew, bool bUpdate);
     ~OGRLIBKMLLayer() override;
@@ -130,12 +130,12 @@ class OGRLIBKMLLayer final : public OGRLayer,
 
     GDALDataset *GetDataset() override;
 
-    kmldom::ContainerPtr GetKmlLayer()
+    kmldom::elementPtr GetKmlLayer()
     {
         return m_poKmlLayer;
     }
 
-    kmldom::ElementPtr GetKmlLayerRoot()
+    kmldom::elementPtr GetKmlLayerRoot()
     {
         return m_poKmlLayerRoot;
     }
@@ -218,31 +218,28 @@ class OGRLIBKMLDataSource final : public GDALDataset
     /***** for kml files *****/
     bool m_isKml;
     kmldom::KmlPtr m_poKmlDSKml;
-    kmldom::ContainerPtr m_poKmlDSContainer;
+    kmldom::elementPtr m_poKmlDSContainer;
     kmldom::UpdatePtr m_poKmlUpdate;
 
     /***** for kmz files *****/
     bool m_isKmz;
-    kmldom::ContainerPtr m_poKmlDocKml;
-    kmldom::ElementPtr m_poKmlDocKmlRoot;
-    kmldom::ContainerPtr m_poKmlStyleKml;
+    kmldom::elementPtr m_poKmlDocKml;
+    kmldom::elementPtr m_poKmlDocKmlRoot;
+    kmldom::elementPtr m_poKmlStyleKml;
     std::string m_osStylePath{};
 
     /***** for dir *****/
     int m_isDir;
 
-    /***** the kml factory *****/
-    kmldom::KmlFactory *m_poKmlFactory;
-
     /***** style table pointer *****/
-    void SetCommonOptions(kmldom::ContainerPtr poKmlContainer,
+    void SetCommonOptions(kmldom::elementPtr poKmlContainer,
                           CSLConstList papszOptions);
 
     void ParseDocumentOptions(kmldom::KmlPtr poKml,
                               kmldom::DocumentPtr poKmlDocument);
 
   public:
-    explicit OGRLIBKMLDataSource(kmldom::KmlFactory *poKmlFactory);
+    explicit OGRLIBKMLDataSource();
     ~OGRLIBKMLDataSource() override;
 
     int GetLayerCount() const override
@@ -267,11 +264,6 @@ class OGRLIBKMLDataSource final : public GDALDataset
 
     CPLErr FlushCache(bool bAtClosing) override;
     bool TestCapability(const char *) const override;
-
-    kmldom::KmlFactory *GetKmlFactory()
-    {
-        return m_poKmlFactory;
-    }
 
     const std::string &GetStylePath() const
     {
@@ -303,7 +295,7 @@ class OGRLIBKMLDataSource final : public GDALDataset
         bUpdated = true;
     }
 
-    int ParseLayers(kmldom::ContainerPtr poKmlContainer, bool bRecurse);
+    int ParseLayers(kmldom::elementPtr poKmlContainer, bool bRecurse);
     kmldom::SchemaPtr FindSchema(const char *pszSchemaUrl);
 
     bool IsFirstCTError() const
@@ -323,9 +315,9 @@ class OGRLIBKMLDataSource final : public GDALDataset
     bool WriteDir();
 
     /***** methods to open various datasource types *****/
-    int OpenKmz(const char *pszFilename, int bUpdate);
-    int OpenKml(const char *pszFilename, int bUpdate);
-    int OpenDir(const char *pszFilename, int bUpdate);
+    int OpenKmz(const char *pszFilename, bool bUpdate);
+    int OpenKml(const char *pszFilename, bool bUpdate);
+    int OpenDir(const char *pszFilename, bool bUpdate);
 
     /***** methods to create various datasource types *****/
     int CreateKml(const char *pszFilename, CSLConstList papszOptions);
@@ -353,7 +345,7 @@ class OGRLIBKMLDataSource final : public GDALDataset
     OGRLIBKMLLayer *
     AddLayer(const char *pszLayerName, OGRwkbGeometryType eGType,
              const OGRSpatialReference *poSRS, OGRLIBKMLDataSource *poOgrDS,
-             kmldom::ElementPtr poKmlRoot, kmldom::ContainerPtr poKmlContainer,
+             kmldom::elementPtr poKmlRoot, kmldom::elementPtr poKmlContainer,
              const char *pszFileName, bool bNew, bool bUpdate, int nGuess);
 };
 

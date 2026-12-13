@@ -20,29 +20,35 @@
 #include "ogrlibkmlstyle.h"
 #include "ogr_libkml.h"
 
-using kmlbase::Color32;
 using kmldom::BalloonStylePtr;
-using kmldom::ContainerPtr;
+using kmldom::BgColorPtr;
+using kmldom::ColorPtr;
 using kmldom::DocumentPtr;
-using kmldom::ElementPtr;
-using kmldom::FeaturePtr;
+using kmldom::elementPtr;
+using kmldom::featurePtr;
+using kmldom::HeadingPtr;
 using kmldom::HotSpotPtr;
-using kmldom::IconStyleIconPtr;
+using kmldom::HrefPtr;
 using kmldom::IconStylePtr;
+using kmldom::IconPtr;
 using kmldom::ItemIconPtr;
-using kmldom::KmlFactory;
+using kmldom::KeyPtr;
 using kmldom::KmlPtr;
 using kmldom::LabelStylePtr;
 using kmldom::LineStylePtr;
+using kmldom::ListItemTypePtr;
 using kmldom::ListStylePtr;
-using kmldom::ObjectPtr;
 using kmldom::PairPtr;
+using kmldom::KmlParserPtr;
 using kmldom::PolyStylePtr;
+using kmldom::ScalePtr;
 using kmldom::StyleMapPtr;
+using kmldom::StyleUrlPtr;
 using kmldom::StylePtr;
-using kmldom::StyleSelectorPtr;
-using kmldom::STYLESTATE_HIGHLIGHT;
-using kmldom::STYLESTATE_NORMAL;
+using kmldom::TextPtr;
+using kmldom::WidthPtr;
+using kmldom::XPtr;
+using kmldom::YPtr;
 
 /******************************************************************************
  Generic function to parse a stylestring and add to a kml style.
@@ -58,7 +64,7 @@ Returns:
 ******************************************************************************/
 
 StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
-                            KmlFactory *poKmlFactory, FeaturePtr poKmlFeature)
+                            elementPtr poKmlFeature)
 {
     /***** just bail now if stylestring is empty *****/
     if (!pszStyleString || !*pszStyleString)
@@ -90,7 +96,7 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
         {
             case OGRSTCPen:
             {
-                poKmlLineStyle = poKmlFactory->CreateLineStyle();
+                poKmlLineStyle = kmldom::LineStyle::Make();
 
                 OGRStylePen *poStylePen =
                     cpl::down_cast<OGRStylePen *>(poOgrST);
@@ -106,9 +112,10 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
                 if (!nullcheck &&
                     poStylePen->GetRGBFromString(pszColor, nR, nG, nB, nA))
                 {
-                    poKmlLineStyle->set_color(Color32(
-                        static_cast<GByte>(nA), static_cast<GByte>(nB),
-                        static_cast<GByte>(nG), static_cast<GByte>(nR)));
+                    ColorPtr poKmlColor = kmldom::Color::Make();
+                    poKmlColor->Consume(
+                        kmldom::Color::CreateColorField(nA, nB, nG, nR));
+                    poKmlLineStyle->Consume(poKmlColor);
                 }
                 poStylePen->SetUnit(OGRSTUPixel);
                 double dfWidth = poStylePen->Width(nullcheck);
@@ -116,7 +123,9 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
                 if (nullcheck)
                     dfWidth = 1.0;
 
-                poKmlLineStyle->set_width(dfWidth);
+                WidthPtr poKmlWidth = kmldom::Width::Make();
+                poKmlWidth->Consume(kmldom::Field::Create(kmldom::Type_value, dfWidth));
+                poKmlLineStyle->Consume(poKmlWidth);
 
                 break;
             }
@@ -136,10 +145,10 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
                 if (!nullcheck &&
                     poStyleBrush->GetRGBFromString(pszColor, nR, nG, nB, nA))
                 {
-                    poKmlPolyStyle = poKmlFactory->CreatePolyStyle();
-                    poKmlPolyStyle->set_color(Color32(
-                        static_cast<GByte>(nA), static_cast<GByte>(nB),
-                        static_cast<GByte>(nG), static_cast<GByte>(nR)));
+                    ColorPtr poKmlColor = kmldom::Color::Make();
+                    poKmlColor->Consume(
+                        kmldom::Color::CreateColorField(nA, nB, nG, nR));
+                    poKmlPolyStyle->Consume(poKmlColor);
                 }
                 break;
             }
@@ -155,7 +164,7 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
                 if (!nullcheck)
                 {
                     if (!poKmlIconStyle)
-                        poKmlIconStyle = poKmlFactory->CreateIconStyle();
+                        poKmlIconStyle = kmldom::IconStyle::Make();
 
                     /***** split it at the ,'s *****/
                     char **papszTokens = CSLTokenizeString2(
@@ -169,10 +178,12 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
                         // TODO: Come up with a better idea.
                         if (papszTokens[0])
                         {
-                            IconStyleIconPtr poKmlIcon =
-                                poKmlFactory->CreateIconStyleIcon();
-                            poKmlIcon->set_href(papszTokens[0]);
-                            poKmlIconStyle->set_icon(poKmlIcon);
+                            IconPtr poKmlIcon =
+                                kmldom::Icon::Make();
+                            HrefPtr poKmlHref = kmldom::Href::Make();
+                            poKmlHref->Consume(kmldom::Field::Create(kmldom::Type_value, papszTokens[0]));
+                            poKmlIcon->Consume(poKmlHref);
+                            poKmlIconStyle->Consume(poKmlIcon);
                         }
 
                         CSLDestroy(papszTokens);
@@ -185,8 +196,11 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
                 if (!nullcheck)
                 {
                     if (!poKmlIconStyle)
-                        poKmlIconStyle = poKmlFactory->CreateIconStyle();
-                    poKmlIconStyle->set_heading(heading);
+                        poKmlIconStyle = kmldom::IconStyle::Make();
+                    HeadingPtr poKmlHeading = kmldom::Heading::Make();
+                    poKmlHeading->Consume(kmldom::Field::Create(
+                        kmldom::Type_value, heading));
+                    poKmlIconStyle->Consume(poKmlHeading);
                 }
 
                 /***** scale *****/
@@ -195,9 +209,12 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
                 if (!nullcheck)
                 {
                     if (!poKmlIconStyle)
-                        poKmlIconStyle = poKmlFactory->CreateIconStyle();
+                        poKmlIconStyle = kmldom::IconStyle::Make();
 
-                    poKmlIconStyle->set_scale(dfScale);
+                    ScalePtr poKmlScale = kmldom::Scale::Make();
+                    poKmlScale->Consume(kmldom::Field::Create(
+                        kmldom::Type_value, dfScale));
+                    poKmlIconStyle->Consume(poKmlScale);
                 }
 
                 /***** color *****/
@@ -210,9 +227,10 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
                 if (!nullcheck &&
                     poOgrST->GetRGBFromString(pszcolor, nR, nG, nB, nA))
                 {
-                    poKmlIconStyle->set_color(Color32(
-                        static_cast<GByte>(nA), static_cast<GByte>(nB),
-                        static_cast<GByte>(nG), static_cast<GByte>(nR)));
+                    ColorPtr poKmlColor = kmldom::Color::Make();
+                    poKmlColor->Consume(
+                        kmldom::Color::CreateColorField(nA, nB, nG, nR));
+                    poKmlIconStyle->Consume(poKmlColor);
                 }
 
                 /***** hotspot *****/
@@ -224,15 +242,21 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
                 if (!nullcheck && !nullcheck2)
                 {
                     if (!poKmlIconStyle)
-                        poKmlIconStyle = poKmlFactory->CreateIconStyle();
+                        poKmlIconStyle = kmldom::IconStyle::Make();
 
-                    HotSpotPtr poKmlHotSpot = poKmlFactory->CreateHotSpot();
+                    HotSpotPtr poKmlHotSpot = kmldom::HotSpot::Make();
                     if (poKmlHotSpot)
                     {
-                        poKmlHotSpot->set_x(dfDx);
-                        poKmlHotSpot->set_y(dfDy);
+                        XPtr poKmlX = kmldom::X::Make();
+                        poKmlX->Consume(kmldom::Field::Create(
+                            kmldom::Type_value, dfDx));
+                        YPtr poKmlY = kmldom::Y::Make();
+                        poKmlY->Consume(kmldom::Field::Create(
+                            kmldom::Type_value, dfDy));
+                        poKmlHotSpot->Consume(poKmlX);
+                        poKmlHotSpot->Consume(poKmlY);
 
-                        poKmlIconStyle->set_hotspot(poKmlHotSpot);
+                        poKmlIconStyle->Consume(poKmlHotSpot);
                     }
                 }
 
@@ -257,10 +281,11 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
                     poStyleLabel->GetRGBFromString(pszcolor, nR, nG, nB, nA))
                 {
                     if (!poKmlLabelStyle)
-                        poKmlLabelStyle = poKmlFactory->CreateLabelStyle();
-                    poKmlLabelStyle->set_color(Color32(
-                        static_cast<GByte>(nA), static_cast<GByte>(nB),
-                        static_cast<GByte>(nG), static_cast<GByte>(nR)));
+                        poKmlLabelStyle = kmldom::LabelStyle::Make();
+                    ColorPtr poKmlColor = kmldom::Color::Make();
+                    poKmlColor->Consume(
+                        kmldom::Color::CreateColorField(nA, nB, nG, nR));
+                    poKmlLabelStyle->Consume(poKmlColor);
                 }
 
                 /***** scale *****/
@@ -270,8 +295,11 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
                 {
                     dfScale /= 100.0;
                     if (!poKmlLabelStyle)
-                        poKmlLabelStyle = poKmlFactory->CreateLabelStyle();
-                    poKmlLabelStyle->set_scale(dfScale);
+                        poKmlLabelStyle = kmldom::LabelStyle::Make();
+                    ScalePtr poKmlScale = kmldom::Scale::Make();
+                    poKmlScale->Consume(kmldom::Field::Create(
+                        kmldom::Type_value, dfScale));
+                    poKmlLabelStyle->Consume(poKmlScale);
                 }
 
                 /***** heading *****/
@@ -281,13 +309,16 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
                 {
                     if (!poKmlIconStyle)
                     {
-                        poKmlIconStyle = poKmlFactory->CreateIconStyle();
-                        const IconStyleIconPtr poKmlIcon =
-                            poKmlFactory->CreateIconStyleIcon();
-                        poKmlIconStyle->set_icon(poKmlIcon);
+                        poKmlIconStyle = kmldom::IconStyle::Make();
+                        const IconPtr poKmlIcon =
+                            kmldom::Icon::Make();
+                        poKmlIconStyle->Consume(poKmlIcon);
                     }
 
-                    poKmlIconStyle->set_heading(heading);
+                    HeadingPtr poKmlHeading = kmldom::Heading::Make();
+                    poKmlHeading->Consume(kmldom::Field::Create(
+                        kmldom::Type_value, heading));
+                    poKmlIconStyle->Consume(poKmlHeading);
                 }
 
                 /***** hotspot *****/
@@ -298,19 +329,25 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
                 {
                     if (!poKmlIconStyle)
                     {
-                        poKmlIconStyle = poKmlFactory->CreateIconStyle();
-                        const IconStyleIconPtr poKmlIcon =
-                            poKmlFactory->CreateIconStyleIcon();
-                        poKmlIconStyle->set_icon(poKmlIcon);
+                        poKmlIconStyle = kmldom::IconStyle::Make();
+                        const IconPtr poKmlIcon =
+                            kmldom::Icon::Make();
+                        poKmlIconStyle->Consume(poKmlIcon);
                     }
 
-                    HotSpotPtr poKmlHotSpot = poKmlFactory->CreateHotSpot();
+                    HotSpotPtr poKmlHotSpot = kmldom::HotSpot::Make();
                     if (poKmlHotSpot)
                     {
-                        poKmlHotSpot->set_x(dfDx);
-                        poKmlHotSpot->set_y(dfDy);
+                        XPtr poKmlX = kmldom::X::Make();
+                        poKmlX->Consume(kmldom::Field::Create(
+                            kmldom::Type_x, dfDx));
+                        YPtr poKmlY = kmldom::Y::Make();
+                        poKmlY->Consume(kmldom::Field::Create(
+                            kmldom::Type_y, dfDy));
+                        poKmlHotSpot->Consume(poKmlX);
+                        poKmlHotSpot->Consume(poKmlY);
 
-                        poKmlIconStyle->set_hotspot(poKmlHotSpot);
+                        poKmlIconStyle->Consume(poKmlHotSpot);
                     }
                 }
 
@@ -319,7 +356,8 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
 
                 if (!nullcheck && poKmlFeature)
                 {
-                    poKmlFeature->set_name(pszText);
+                    poKmlFeature->Consume(kmldom::Field::Create(
+                        kmldom::Type_name, pszText));
                 }
 
                 break;
@@ -334,27 +372,54 @@ StylePtr addstylestring2kml(const char *pszStyleString, StylePtr poKmlStyle,
         delete poOgrST;
     }
 
-    if (poKmlLineStyle || poKmlPolyStyle || poKmlIconStyle || poKmlLabelStyle)
-    {
-        if (!poKmlStyle)
-            poKmlStyle = poKmlFactory->CreateStyle();
+    if (poKmlLineStyle)
+        poKmlStyle->Consume(poKmlLineStyle);
 
-        if (poKmlLineStyle)
-            poKmlStyle->set_linestyle(poKmlLineStyle);
+    if (poKmlPolyStyle)
+        poKmlStyle->Consume(poKmlPolyStyle);
 
-        if (poKmlPolyStyle)
-            poKmlStyle->set_polystyle(poKmlPolyStyle);
+    if (poKmlIconStyle)
+        poKmlStyle->Consume(poKmlIconStyle);
 
-        if (poKmlIconStyle)
-            poKmlStyle->set_iconstyle(poKmlIconStyle);
-
-        if (poKmlLabelStyle)
-            poKmlStyle->set_labelstyle(poKmlLabelStyle);
-    }
+    if (poKmlLabelStyle)
+        poKmlStyle->Consume(poKmlLabelStyle);
 
     delete poOgrSM;
 
     return poKmlStyle;
+}
+
+/******************************************************************************
+ Translate a KML color string to an OGR style color string.
+
+ KML stores colors as
+
+   aabbggrr
+
+ while OGR style strings expect
+
+   #rrggbbaa
+
+ Args:
+            osKmlColor     KML color string
+
+ Returns:
+            OGR style color string
+
+******************************************************************************/
+
+static std::string KmlColorToOgrColor(const std::string &osKmlColor)
+{
+    if (osKmlColor.size() != 8)
+        return std::string();
+
+    char szColor[10] = {};
+
+    snprintf(szColor, sizeof(szColor), "#%c%c%c%c%c%c%c%c", osKmlColor[6],
+             osKmlColor[7], osKmlColor[4], osKmlColor[5], osKmlColor[2],
+             osKmlColor[3], osKmlColor[0], osKmlColor[1]);
+
+    return szColor;
 }
 
 /******************************************************************************
@@ -371,19 +436,14 @@ static OGRStylePen *kml2pen(LineStylePtr poKmlLineStyle,
     poOgrStylePen->SetUnit(OGRSTUPixel);
 
     /***** width *****/
-    if (poKmlLineStyle->has_width())
-        poOgrStylePen->SetWidth(poKmlLineStyle->get_width());
+    if (poKmlLineStyle->has_Width())
+        poOgrStylePen->SetWidth(stod(poKmlLineStyle->get_Width()->get_value()));
 
     /***** color *****/
-    if (poKmlLineStyle->has_color())
-    {
-        Color32 poKmlColor = poKmlLineStyle->get_color();
-        char szColor[10] = {};
-        snprintf(szColor, sizeof(szColor), "#%02X%02X%02X%02X",
-                 poKmlColor.get_red(), poKmlColor.get_green(),
-                 poKmlColor.get_blue(), poKmlColor.get_alpha());
-        poOgrStylePen->SetColor(szColor);
-    }
+    if (poKmlLineStyle->has_Color())
+        poOgrStylePen->SetColor(
+            KmlColorToOgrColor(poKmlLineStyle->get_Color()->get_value())
+                .c_str());
 
     return poOgrStylePen;
 }
@@ -399,15 +459,10 @@ static OGRStyleBrush *kml2brush(PolyStylePtr poKmlPolyStyle,
         poOgrStyleBrush = new OGRStyleBrush();
 
     /***** color *****/
-    if (poKmlPolyStyle->has_color())
-    {
-        Color32 poKmlColor = poKmlPolyStyle->get_color();
-        char szColor[10] = {};
-        snprintf(szColor, sizeof(szColor), "#%02X%02X%02X%02X",
-                 poKmlColor.get_red(), poKmlColor.get_green(),
-                 poKmlColor.get_blue(), poKmlColor.get_alpha());
-        poOgrStyleBrush->SetForeColor(szColor);
-    }
+    if (poKmlPolyStyle->has_Color())
+        poOgrStyleBrush->SetForeColor(
+            KmlColorToOgrColor(poKmlPolyStyle->get_Color()->get_value())
+                .c_str());
 
     return poOgrStyleBrush;
 }
@@ -423,47 +478,42 @@ static OGRStyleSymbol *kml2symbol(IconStylePtr poKmlIconStyle,
         poOgrStyleSymbol = new OGRStyleSymbol();
 
     /***** id (kml icon) *****/
-    if (poKmlIconStyle->has_icon())
+    if (poKmlIconStyle->has_Icon())
     {
-        IconStyleIconPtr poKmlIcon = poKmlIconStyle->get_icon();
+        IconPtr poKmlIcon = poKmlIconStyle->get_Icon();
 
-        if (poKmlIcon->has_href())
+        if (poKmlIcon->has_Href())
         {
             std::string oIcon = "\"";
-            oIcon.append(poKmlIcon->get_href().c_str());
+            oIcon.append(poKmlIcon->get_Href()->get_value());
             oIcon.append("\"");
             poOgrStyleSymbol->SetId(oIcon.c_str());
         }
     }
 
     /***** heading *****/
-    if (poKmlIconStyle->has_heading())
-        poOgrStyleSymbol->SetAngle(poKmlIconStyle->get_heading());
+    if (poKmlIconStyle->has_Heading())
+        poOgrStyleSymbol->SetAngle(stod(poKmlIconStyle->get_Heading()->get_value()));
 
     /***** scale *****/
-    if (poKmlIconStyle->has_scale())
-        poOgrStyleSymbol->SetSize(poKmlIconStyle->get_scale());
+    if (poKmlIconStyle->has_Scale())
+        poOgrStyleSymbol->SetSize(stod(poKmlIconStyle->get_Scale()->get_value()));
 
     /***** color *****/
-    if (poKmlIconStyle->has_color())
-    {
-        Color32 poKmlColor = poKmlIconStyle->get_color();
-        char szColor[10] = {};
-        snprintf(szColor, sizeof(szColor), "#%02X%02X%02X%02X",
-                 poKmlColor.get_red(), poKmlColor.get_green(),
-                 poKmlColor.get_blue(), poKmlColor.get_alpha());
-        poOgrStyleSymbol->SetColor(szColor);
-    }
+    if (poKmlIconStyle->has_Color())
+        poOgrStyleSymbol->SetColor(
+            KmlColorToOgrColor(poKmlIconStyle->get_Color()->get_value())
+                .c_str());
 
     /***** hotspot *****/
-    if (poKmlIconStyle->has_hotspot())
+    if (poKmlIconStyle->has_HotSpot())
     {
-        const HotSpotPtr poKmlHotSpot = poKmlIconStyle->get_hotspot();
+        const HotSpotPtr poKmlHotSpot = poKmlIconStyle->get_HotSpot();
 
         if (poKmlHotSpot->has_x())
-            poOgrStyleSymbol->SetSpacingX(poKmlHotSpot->get_x());
+            poOgrStyleSymbol->SetSpacingX(stod(poKmlHotSpot->get_x()));
         if (poKmlHotSpot->has_y())
-            poOgrStyleSymbol->SetSpacingY(poKmlHotSpot->get_y());
+            poOgrStyleSymbol->SetSpacingY(stod(poKmlHotSpot->get_y()));
     }
 
     return poOgrStyleSymbol;
@@ -480,19 +530,14 @@ static OGRStyleLabel *kml2label(LabelStylePtr poKmlLabelStyle,
         poOgrStyleLabel = new OGRStyleLabel();
 
     /***** color *****/
-    if (poKmlLabelStyle->has_color())
-    {
-        Color32 poKmlColor = poKmlLabelStyle->get_color();
-        char szColor[10] = {};
-        snprintf(szColor, sizeof(szColor), "#%02X%02X%02X%02X",
-                 poKmlColor.get_red(), poKmlColor.get_green(),
-                 poKmlColor.get_blue(), poKmlColor.get_alpha());
-        poOgrStyleLabel->SetForColor(szColor);
-    }
+    if (poKmlLabelStyle->has_Color())
+        poOgrStyleLabel->SetForColor(
+            KmlColorToOgrColor(poKmlLabelStyle->get_Color()->get_value())
+                .c_str());
 
-    if (poKmlLabelStyle->has_scale())
+    if (poKmlLabelStyle->has_Scale())
     {
-        double dfScale = poKmlLabelStyle->get_scale();
+        double dfScale = stod(poKmlLabelStyle->get_Scale()->get_value());
         dfScale *= 100.0;
 
         poOgrStyleLabel->SetStretch(dfScale);
@@ -534,19 +579,20 @@ static void kml2styletable(OGRStyleTable *poOgrStyleTable, StylePtr poKmlStyle)
  Function to follow the kml stylemap if one exists.
 ******************************************************************************/
 
-StyleSelectorPtr
-StyleFromStyleSelector(const StyleSelectorPtr &poKmlStyleSelector,
+elementPtr
+StyleFromStyleSelector(const elementPtr &poKmlStyleSelector,
                        OGRStyleTable *poStyleTable)
 {
     /***** Is it a style? *****/
-    if (poKmlStyleSelector->IsA(kmldom::Type_Style))
+    if (poKmlStyleSelector->Type() == kmldom::Type_Style)
         return poKmlStyleSelector;
 
     /***** Is it a style map? *****/
 
-    else if (poKmlStyleSelector->IsA(kmldom::Type_StyleMap))
-        return StyleFromStyleMap(kmldom::AsStyleMap(poKmlStyleSelector),
-                                 poStyleTable);
+    else if (poKmlStyleSelector->Type() == kmldom::Type_StyleMap)
+        return StyleFromStyleMap(
+            std::static_pointer_cast<kmldom::StyleMap>(poKmlStyleSelector),
+            poStyleTable);
 
     /***** Not a style or a style map. *****/
     return nullptr;
@@ -562,11 +608,11 @@ void kml2stylestring(StylePtr poKmlStyle, OGRStyleMgr *poOgrSM)
     OGRStyleMgr *const poOgrNewSM = new OGRStyleMgr(nullptr);
 
     /***** linestyle / pen *****/
-    if (poKmlStyle->has_linestyle())
+    if (poKmlStyle->has_LineStyle())
     {
         poOgrNewSM->InitStyleString(nullptr);
 
-        LineStylePtr poKmlLineStyle = poKmlStyle->get_linestyle();
+        LineStylePtr poKmlLineStyle = poKmlStyle->get_LineStyle();
 
         OGRStyleTool *poOgrTmpST = nullptr;
         for (int i = 0; i < poOgrSM->GetPartCount(nullptr); i++)
@@ -598,11 +644,11 @@ void kml2stylestring(StylePtr poKmlStyle, OGRStyleMgr *poOgrSM)
     }
 
     /***** polystyle / brush *****/
-    if (poKmlStyle->has_polystyle())
+    if (poKmlStyle->has_PolyStyle())
     {
         poOgrNewSM->InitStyleString(nullptr);
 
-        PolyStylePtr poKmlPolyStyle = poKmlStyle->get_polystyle();
+        PolyStylePtr poKmlPolyStyle = poKmlStyle->get_PolyStyle();
 
         OGRStyleTool *poOgrTmpST = nullptr;
         for (int i = 0; i < poOgrSM->GetPartCount(nullptr); i++)
@@ -634,11 +680,11 @@ void kml2stylestring(StylePtr poKmlStyle, OGRStyleMgr *poOgrSM)
     }
 
     /***** iconstyle / symbol *****/
-    if (poKmlStyle->has_iconstyle())
+    if (poKmlStyle->has_IconStyle())
     {
         poOgrNewSM->InitStyleString(nullptr);
 
-        IconStylePtr poKmlIconStyle = poKmlStyle->get_iconstyle();
+        IconStylePtr poKmlIconStyle = poKmlStyle->get_IconStyle();
 
         OGRStyleTool *poOgrTmpST = nullptr;
         for (int i = 0; i < poOgrSM->GetPartCount(nullptr); i++)
@@ -670,11 +716,11 @@ void kml2stylestring(StylePtr poKmlStyle, OGRStyleMgr *poOgrSM)
     }
 
     /***** labelstyle / label *****/
-    if (poKmlStyle->has_labelstyle())
+    if (poKmlStyle->has_LabelStyle())
     {
         poOgrNewSM->InitStyleString(nullptr);
 
-        LabelStylePtr poKmlLabelStyle = poKmlStyle->get_labelstyle();
+        LabelStylePtr poKmlLabelStyle = poKmlStyle->get_LabelStyle();
 
         OGRStyleTool *poOgrTmpST = nullptr;
         for (int i = 0; i < poOgrSM->GetPartCount(nullptr); i++)
@@ -696,7 +742,7 @@ void kml2stylestring(StylePtr poKmlStyle, OGRStyleMgr *poOgrSM)
         }
 
         OGRStyleLabel *poOgrStyleLabel =
-            kml2label(std::move(poKmlLabelStyle),
+            kml2label(poKmlLabelStyle,
                       cpl::down_cast<OGRStyleLabel *>(poOgrTmpST));
 
         poOgrNewSM->AddPart(poOgrStyleLabel);
@@ -718,45 +764,38 @@ void kml2stylestring(StylePtr poKmlStyle, OGRStyleMgr *poOgrSM)
 
 ******************************************************************************/
 
-static ContainerPtr MyGetContainerFromRoot(KmlFactory *poKmlFactory,
-                                           ElementPtr poKmlRoot)
+static elementPtr MyGetContainerFromRoot(elementPtr poKmlRoot)
 {
-    ContainerPtr poKmlContainer = nullptr;
+    elementPtr poKmlContainer = nullptr;
 
     if (poKmlRoot)
     {
         /***** skip over the <kml> we want the container *****/
-        if (poKmlRoot->IsA(kmldom::Type_kml))
+        if (poKmlRoot->Type() == kmldom::Type_Kml)
         {
-            KmlPtr poKmlKml = AsKml(poKmlRoot);
+            KmlPtr poKmlKml = std::static_pointer_cast<kmldom::Kml>(poKmlRoot);
 
-            if (poKmlKml && poKmlKml->has_feature())
+            if (poKmlKml && poKmlKml->has_Document())
+                poKmlContainer = poKmlKml->get_Document();
+            else if (poKmlKml && poKmlKml->has_Folder())
+                poKmlContainer = poKmlKml->get_Folder();
+            else if (poKmlKml->has_Placemark())
             {
-                FeaturePtr poKmlFeat = poKmlKml->get_feature();
-
-                if (poKmlFeat->IsA(kmldom::Type_Container))
-                {
-                    poKmlContainer = AsContainer(poKmlFeat);
-                }
-                else if (poKmlFeat->IsA(kmldom::Type_Placemark))
-                {
-                    poKmlContainer = poKmlFactory->CreateDocument();
-                    poKmlContainer->add_feature(
-                        kmldom::AsFeature(kmlengine::Clone(poKmlFeat)));
-                }
+                poKmlContainer = kmldom::Document::Make();
+                poKmlContainer->Consume(poKmlKml->get_Placemark());
             }
         }
-        else if (poKmlRoot->IsA(kmldom::Type_Container))
+        else if (poKmlRoot->Type() == kmldom::Type_Document || poKmlRoot->Type() == kmldom::Type_Folder)
         {
-            poKmlContainer = AsContainer(std::move(poKmlRoot));
+            poKmlContainer = poKmlRoot;
         }
     }
 
     return poKmlContainer;
 }
 
-static StyleSelectorPtr StyleFromStyleURL(const StyleMapPtr &stylemap,
-                                          const string &styleurl,
+static elementPtr StyleFromStyleURL(const StyleMapPtr &stylemap,
+                                          const std::string &styleurl,
                                           OGRStyleTable *poStyleTable)
 {
     // TODO:: Parse the styleURL.
@@ -822,7 +861,8 @@ static StyleSelectorPtr StyleFromStyleURL(const StyleMapPtr &stylemap,
 
                 /***** parse the kml into the dom *****/
                 std::string oKmlErrors;
-                ElementPtr poKmlRoot = kmldom::Parse(oStyle, &oKmlErrors);
+                KmlParserPtr poKmlParser = kmldom::KmlParser::Create();
+                elementPtr poKmlRoot = poKmlParser->Parse(oStyle, &oKmlErrors);
 
                 if (!poKmlRoot)
                 {
@@ -837,11 +877,8 @@ static StyleSelectorPtr StyleFromStyleURL(const StyleMapPtr &stylemap,
                 }
 
                 /***** get the root container *****/
-                kmldom::KmlFactory *poKmlFactory =
-                    kmldom::KmlFactory::GetFactory();
-                ContainerPtr poKmlContainer;
-                if (!(poKmlContainer = MyGetContainerFromRoot(
-                          poKmlFactory, std::move(poKmlRoot))))
+                elementPtr poKmlContainer;
+                if (!(poKmlContainer = MyGetContainerFromRoot(poKmlRoot)))
                 {
                     CPLFree(pszUrlTmp);
                     CPLFree(pszUrl);
@@ -851,7 +888,8 @@ static StyleSelectorPtr StyleFromStyleURL(const StyleMapPtr &stylemap,
                 }
 
                 /**** parse the styles into the table *****/
-                ParseStyles(AsDocument(poKmlContainer), &poStyleTable);
+                if (poKmlContainer->Type() == kmldom::Type_Document)
+                    ParseStyles(std::static_pointer_cast<kmldom::Document>(poKmlContainer), &poStyleTable);
 
                 /***** look for the style we need to map to in the table *****/
                 const char *pszTest = poStyleTable->Find(pszRemoteStyleName);
@@ -871,7 +909,7 @@ static StyleSelectorPtr StyleFromStyleURL(const StyleMapPtr &stylemap,
     return nullptr;
 }
 
-StyleSelectorPtr StyleFromStyleMap(const StyleMapPtr &poKmlStyleMap,
+elementPtr StyleFromStyleMap(const StyleMapPtr &poKmlStyleMap,
                                    OGRStyleTable *poStyleTable)
 {
     /***** check the config option to see if the    *****/
@@ -879,22 +917,23 @@ StyleSelectorPtr StyleFromStyleMap(const StyleMapPtr &poKmlStyleMap,
     const char *pszStyleMapKey =
         CPLGetConfigOption("LIBKML_STYLEMAP_KEY", "normal");
     const int nStyleMapKey = EQUAL(pszStyleMapKey, "highlight")
-                                 ? STYLESTATE_HIGHLIGHT
-                                 : STYLESTATE_NORMAL;
+                                 ? kmldom::kmlSTYLESTATE_HIGHLIGHT
+                                 : kmldom::kmlSTYLESTATE_NORMAL;
 
     /*****  Loop through the stylemap pairs and look for the "normal" one *****/
-    for (size_t i = 0; i < poKmlStyleMap->get_pair_array_size(); ++i)
+    for (size_t i = 0; i < poKmlStyleMap->get_Pair_array_size(); ++i)
     {
-        PairPtr myPair = poKmlStyleMap->get_pair_array_at(i);
+        PairPtr myPair = poKmlStyleMap->get_Pair_array_at(i);
 
         /***** is it the right one of the pair? *****/
-        if (myPair->get_key() == nStyleMapKey)
+        if (std::stoi(myPair->get_Key()->get_value()) == nStyleMapKey)
         {
-            if (myPair->has_styleselector())
-                return StyleFromStyleSelector(myPair->get_styleselector(),
+            if (myPair->has_StyleMap())
+                return StyleFromStyleSelector(myPair->get_StyleMap(),
                                               poStyleTable);
-            else if (myPair->has_styleurl())
-                return StyleFromStyleURL(poKmlStyleMap, myPair->get_styleurl(),
+            else if (myPair->has_StyleUrl())
+                return StyleFromStyleURL(poKmlStyleMap,
+                                         myPair->get_StyleUrl()->get_value(),
                                          poStyleTable);
         }
     }
@@ -913,18 +952,19 @@ void ParseStyles(DocumentPtr poKmlDocument, OGRStyleTable **poStyleTable)
         return;
 
     /***** loop over the Styles *****/
-    const size_t nKmlStyles = poKmlDocument->get_styleselector_array_size();
+    const size_t nKmlStyles = poKmlDocument->get_StyleSelector_array_size();
 
     /***** Lets first build the style table.    *****/
     /***** to begin this is just proper styles. *****/
     for (size_t iKmlStyle = 0; iKmlStyle < nKmlStyles; iKmlStyle++)
     {
-        StyleSelectorPtr poKmlStyle =
-            poKmlDocument->get_styleselector_array_at(iKmlStyle);
-
+        elementPtr poKmlStyleElement =
+            poKmlDocument->get_StyleSelector_array_at(iKmlStyle);
         /***** Everything that is not a style you skip *****/
-        if (!poKmlStyle->IsA(kmldom::Type_Style))
+        if (!poKmlStyleElement->Type() == kmldom::Type_Style)
             continue;
+
+        StylePtr poKmlStyle = std::static_pointer_cast<kmldom::Style>(poKmlStyleElement);
 
         /***** We need to check to see if this is the first style. if it *****/
         /***** is we will not have a style table and need to create one  *****/
@@ -932,7 +972,7 @@ void ParseStyles(DocumentPtr poKmlDocument, OGRStyleTable **poStyleTable)
         if (!*poStyleTable)
             *poStyleTable = new OGRStyleTable();
 
-        kml2styletable(*poStyleTable, AsStyle(AsElement(poKmlStyle)));
+        kml2styletable(*poStyleTable, poKmlStyle);
     }
 
     /***** Now we have to loop back around and get the style maps. We    *****/
@@ -942,12 +982,15 @@ void ParseStyles(DocumentPtr poKmlDocument, OGRStyleTable **poStyleTable)
 
     for (size_t iKmlStyle = 0; iKmlStyle < nKmlStyles; iKmlStyle++)
     {
-        StyleSelectorPtr poKmlStyle =
-            poKmlDocument->get_styleselector_array_at(iKmlStyle);
+        elementPtr poKmlStyleElement =
+            poKmlDocument->get_StyleSelector_array_at(iKmlStyle);
 
         /***** Everything that is not a stylemap you skip *****/
-        if (!poKmlStyle->IsA(kmldom::Type_StyleMap))
+        if (!poKmlStyleElement->Type() == kmldom::Type_StyleMap)
             continue;
+
+        StyleMapPtr poKmlStyleMap =
+            std::static_pointer_cast<kmldom::StyleMap>(poKmlStyleElement);
 
         /***** We need to check to see if this is the first style. if it *****/
         /***** is we will not have a style table and need to create one  *****/
@@ -956,9 +999,9 @@ void ParseStyles(DocumentPtr poKmlDocument, OGRStyleTable **poStyleTable)
 
         /***** copy the style the style map points to since *****/
 
-        char *pszStyleMapId = CPLStrdup(poKmlStyle->get_id().c_str());
-        poKmlStyle =
-            StyleFromStyleMap(kmldom::AsStyleMap(poKmlStyle), *poStyleTable);
+        char *pszStyleMapId = CPLStrdup(poKmlStyleMap->get_id().c_str());
+        elementPtr poKmlStyle =
+            StyleFromStyleMap(poKmlStyleMap, *poStyleTable);
         if (!poKmlStyle)
         {
             CPLFree(pszStyleMapId);
@@ -966,7 +1009,7 @@ void ParseStyles(DocumentPtr poKmlDocument, OGRStyleTable **poStyleTable)
         }
         char *pszStyleId = CPLStrdup(poKmlStyle->get_id().c_str());
 
-        kml2styletable(*poStyleTable, AsStyle(AsElement(poKmlStyle)));
+        kml2styletable(*poStyleTable, std::static_pointer_cast<kmldom::Style>(poKmlStyle));
 
         // Change the name of the new style in the style table
 
@@ -986,8 +1029,7 @@ void ParseStyles(DocumentPtr poKmlDocument, OGRStyleTable **poStyleTable)
  Function to add a style table to a kml container.
 ******************************************************************************/
 
-void styletable2kml(OGRStyleTable *poOgrStyleTable, KmlFactory *poKmlFactory,
-                    ContainerPtr poKmlContainer, CSLConstList papszOptions)
+void styletable2kml(OGRStyleTable *poOgrStyleTable, elementPtr poKmlContainer, CSLConstList papszOptions)
 {
     /***** just return if the styletable is null *****/
     if (!poOgrStyleTable)
@@ -1037,12 +1079,12 @@ void styletable2kml(OGRStyleTable *poOgrStyleTable, KmlFactory *poKmlFactory,
         }
 
         /***** add the style header to the kml *****/
-        StylePtr poKmlStyle = poKmlFactory->CreateStyle();
+        StylePtr poKmlStyle = kmldom::Style::Make();
 
-        poKmlStyle->set_id(pszStyleName);
+        poKmlStyle->Consume(kmldom::Field::Create(kmldom::Type_id, pszStyleName));
 
         /***** parse the style string *****/
-        addstylestring2kml(pszStyleString, poKmlStyle, poKmlFactory, nullptr);
+        addstylestring2kml(pszStyleString, poKmlStyle, nullptr);
 
         /***** add balloon style *****/
         const char *pszBalloonStyleBgColor = CSLFetchNameValue(
@@ -1060,21 +1102,29 @@ void styletable2kml(OGRStyleTable *poOgrStyleTable, KmlFactory *poKmlFactory,
             pszBalloonStyleText != nullptr)
         {
             const BalloonStylePtr poKmlBalloonStyle =
-                poKmlFactory->CreateBalloonStyle();
+                kmldom::BalloonStyle::Make();
             if (pszBalloonStyleBgColor != nullptr &&
                 oStyleTool.GetRGBFromString(pszBalloonStyleBgColor, nR, nG, nB,
                                             nA))
-                poKmlBalloonStyle->set_bgcolor(
-                    Color32(static_cast<GByte>(nA), static_cast<GByte>(nB),
-                            static_cast<GByte>(nG), static_cast<GByte>(nR)));
+            {
+                BgColorPtr bgcolor = kmldom::BgColor::Make();
+                bgcolor->Consume(
+                    kmldom::Color::CreateColorField(nA, nB, nG, nR));
+                poKmlBalloonStyle->Consume(bgcolor);
+            }
             if (pszBalloonStyleText != nullptr)
-                poKmlBalloonStyle->set_text(pszBalloonStyleText);
-            poKmlStyle->set_balloonstyle(poKmlBalloonStyle);
+            {
+                TextPtr text = kmldom::Text::Make();
+                text->Consume(kmldom::Field::Create(kmldom::Type_value,
+                                                    pszBalloonStyleText));
+                poKmlBalloonStyle->Consume(text);
+            }
+            poKmlStyle->Consume(poKmlBalloonStyle);
         }
 
         /***** add the style to the container *****/
-        const DocumentPtr poKmlDocument = AsDocument(poKmlContainer);
-        poKmlDocument->add_styleselector(poKmlStyle);
+        const DocumentPtr poKmlDocument = std::static_pointer_cast<kmldom::Document>(poKmlContainer);
+        poKmlDocument->Consume(poKmlStyle);
     }
 
     // Find style name that end with _normal and _highlight to create
@@ -1088,24 +1138,35 @@ void styletable2kml(OGRStyleTable *poOgrStyleTable, KmlFactory *poKmlFactory,
         if (aoSetHighlightStyles.find(osStyleName) !=
             aoSetHighlightStyles.end())
         {
-            StyleMapPtr poKmlStyleMap = poKmlFactory->CreateStyleMap();
-            poKmlStyleMap->set_id(osStyleName);
+            StyleMapPtr poKmlStyleMap = kmldom::StyleMap::Make();
+            poKmlStyleMap->Consume(kmldom::Field::Create(kmldom::Type_id, osStyleName));
 
-            PairPtr poKmlPairNormal = poKmlFactory->CreatePair();
-            poKmlPairNormal->set_key(STYLESTATE_NORMAL);
-            poKmlPairNormal->set_styleurl(
-                CPLSPrintf("#%s_normal", osStyleName.c_str()));
-            poKmlStyleMap->add_pair(poKmlPairNormal);
+            PairPtr poKmlPairNormal = kmldom::Pair::Make();
+            KeyPtr poKmlKeyNormal = kmldom::Key::Make();
+            poKmlKeyNormal->Consume(kmldom::Key::CreateEnumField(kmldom::kmlSTYLESTATE_NORMAL));
+            poKmlPairNormal->Consume(poKmlKeyNormal);
 
-            PairPtr poKmlPairHighlight = poKmlFactory->CreatePair();
-            poKmlPairHighlight->set_key(STYLESTATE_HIGHLIGHT);
-            poKmlPairHighlight->set_styleurl(
-                CPLSPrintf("#%s_highlight", osStyleName.c_str()));
-            poKmlStyleMap->add_pair(poKmlPairHighlight);
+            StyleUrlPtr poKmlStyleUrlNormal = kmldom::StyleUrl::Make();
+            poKmlStyleUrlNormal->Consume(kmldom::Field::Create(
+                kmldom::Type_value,
+                CPLSPrintf("#%s_normal", osStyleName.c_str())));
+            poKmlPairNormal->Consume(poKmlStyleUrlNormal);
+            poKmlStyleMap->Consume(poKmlPairNormal);
+
+            PairPtr poKmlPairHighlight = kmldom::Pair::Make();
+            KeyPtr poKmlKeyHighlight = kmldom::Key::Make();
+            poKmlKeyHighlight->Consume(kmldom::Key::CreateEnumField(kmldom::kmlSTYLESTATE_HIGHLIGHT));
+            poKmlPairHighlight->Consume(poKmlKeyHighlight);
+            StyleUrlPtr poKmlStyleUrlHighlight = kmldom::StyleUrl::Make();
+            poKmlStyleUrlHighlight->Consume(kmldom::Field::Create(
+                kmldom::Type_value,
+                CPLSPrintf("#%s_highlight", osStyleName.c_str())));
+            poKmlPairHighlight->Consume(poKmlStyleUrlHighlight);
+            poKmlStyleMap->Consume(poKmlPairHighlight);
 
             /***** add the style to the container *****/
-            DocumentPtr poKmlDocument = AsDocument(poKmlContainer);
-            poKmlDocument->add_styleselector(poKmlStyleMap);
+            DocumentPtr poKmlDocument = std::static_pointer_cast<kmldom::Document>(poKmlContainer);
+            poKmlDocument->Consume(poKmlStyleMap);
         }
     }
 }
@@ -1114,53 +1175,58 @@ void styletable2kml(OGRStyleTable *poOgrStyleTable, KmlFactory *poKmlFactory,
  Function to add a ListStyle and select it to a container.
 ******************************************************************************/
 
-void createkmlliststyle(KmlFactory *poKmlFactory, const char *pszBaseName,
-                        ContainerPtr poKmlLayerContainer,
+void createkmlliststyle(const char *pszBaseName,
+                        elementPtr poKmlLayerContainer,
                         DocumentPtr poKmlDocument,
                         const CPLString &osListStyleType,
                         const CPLString &osListStyleIconHref)
 {
     if (!osListStyleType.empty() || !osListStyleIconHref.empty())
     {
-        StylePtr poKmlStyle = poKmlFactory->CreateStyle();
+        StylePtr poKmlStyle = kmldom::Style::Make();
 
         const char *pszStyleName = CPLSPrintf(
             "%s_liststyle", OGRLIBKMLGetSanitizedNCName(pszBaseName).c_str());
-        poKmlStyle->set_id(pszStyleName);
+        poKmlStyle->Consume(kmldom::Field::Create(kmldom::Type_id, pszStyleName));
 
-        ListStylePtr poKmlListStyle = poKmlFactory->CreateListStyle();
-        poKmlStyle->set_liststyle(poKmlListStyle);
+        ListItemTypePtr poKmlListItemType = kmldom::ListItemType::Make();
+        ListStylePtr poKmlListStyle = kmldom::ListStyle::Make();
+
+        poKmlStyle->Consume(poKmlListItemType);
         if (!osListStyleType.empty())
         {
             if (EQUAL(osListStyleType, "check"))
-                poKmlListStyle->set_listitemtype(kmldom::LISTITEMTYPE_CHECK);
+                poKmlListStyle->Consume(kmldom::ListItemType::CreateEnumField(kmldom::kmlLISTITEMTYPE_CHECK));
             else if (EQUAL(osListStyleType, "radioFolder"))
-                poKmlListStyle->set_listitemtype(
-                    kmldom::LISTITEMTYPE_RADIOFOLDER);
+                poKmlListStyle->Consume(kmldom::ListItemType::CreateEnumField(kmldom::kmlLISTITEMTYPE_RADIOFOLDER));
             else if (EQUAL(osListStyleType, "checkOffOnly"))
-                poKmlListStyle->set_listitemtype(
-                    kmldom::LISTITEMTYPE_CHECKOFFONLY);
+                poKmlListStyle->Consume(kmldom::ListItemType::CreateEnumField(kmldom::kmlLISTITEMTYPE_CHECKOFFONLY));
             else if (EQUAL(osListStyleType, "checkHideChildren"))
-                poKmlListStyle->set_listitemtype(
-                    kmldom::LISTITEMTYPE_CHECKHIDECHILDREN);
+                poKmlListStyle->Consume(kmldom::ListItemType::CreateEnumField(kmldom::kmlLISTITEMTYPE_CHECKHIDECHILDREN));
             else
             {
                 CPLError(CE_Warning, CPLE_AppDefined,
                          "Invalid value for list style type: %s. "
                          "Defaulting to Check",
                          osListStyleType.c_str());
-                poKmlListStyle->set_listitemtype(kmldom::LISTITEMTYPE_CHECK);
+                poKmlListStyle->Consume(kmldom::ListItemType::CreateEnumField(kmldom::kmlLISTITEMTYPE_CHECK));
             }
         }
 
         if (!osListStyleIconHref.empty())
         {
-            ItemIconPtr poItemIcon = poKmlFactory->CreateItemIcon();
-            poItemIcon->set_href(osListStyleIconHref.c_str());
-            poKmlListStyle->add_itemicon(poItemIcon);
+            ItemIconPtr poItemIcon = kmldom::ItemIcon::Make();
+            kmldom::HrefPtr poHref = kmldom::Href::Make();
+            poHref->Consume(
+                kmldom::Field::Create(kmldom::Type_Href, osListStyleIconHref.c_str()));
+            poItemIcon->Consume(poHref);
+            poKmlListStyle->Consume(poItemIcon);
         }
 
-        poKmlDocument->add_styleselector(poKmlStyle);
-        poKmlLayerContainer->set_styleurl(CPLSPrintf("#%s", pszStyleName));
+        poKmlDocument->Consume(poKmlStyle);
+        StyleUrlPtr styleUrl = kmldom::StyleUrl::Make();
+        styleUrl->Consume(kmldom::Field::Create(
+            kmldom::Type_value, pszStyleName));
+        poKmlLayerContainer->Consume(styleUrl);
     }
 }

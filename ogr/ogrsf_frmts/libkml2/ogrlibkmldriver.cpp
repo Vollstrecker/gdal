@@ -18,10 +18,7 @@
 #include "cpl_error.h"
 #include "cpl_multiproc.h"
 
-using kmldom::KmlFactory;
-
 static CPLMutex *hMutex = nullptr;
-static KmlFactory *m_poKmlFactory = nullptr;
 
 /******************************************************************************
  OGRLIBKMLDriverUnload()
@@ -32,7 +29,6 @@ static void OGRLIBKMLDriverUnload(GDALDriver * /* poDriver */)
     if (hMutex != nullptr)
         CPLDestroyMutex(hMutex);
     hMutex = nullptr;
-    m_poKmlFactory = nullptr;
 }
 
 /******************************************************************************
@@ -44,13 +40,7 @@ static GDALDataset *OGRLIBKMLDriverOpen(GDALOpenInfo *poOpenInfo)
     if (OGRLIBKMLDriverIdentify(poOpenInfo) == FALSE)
         return nullptr;
 
-    {
-        CPLMutexHolderD(&hMutex);
-        if (m_poKmlFactory == nullptr)
-            m_poKmlFactory = KmlFactory::GetFactory();
-    }
-
-    OGRLIBKMLDataSource *poDS = new OGRLIBKMLDataSource(m_poKmlFactory);
+    OGRLIBKMLDataSource *poDS = new OGRLIBKMLDataSource();
 
     if (!poDS->Open(poOpenInfo->pszFilename, poOpenInfo->eAccess == GA_Update))
     {
@@ -74,13 +64,7 @@ static GDALDataset *OGRLIBKMLDriverCreate(const char *pszName, int /* nBands */,
     CPLAssert(nullptr != pszName);
     CPLDebug("LIBKML", "Attempt to create: %s", pszName);
 
-    {
-        CPLMutexHolderD(&hMutex);
-        if (m_poKmlFactory == nullptr)
-            m_poKmlFactory = KmlFactory::GetFactory();
-    }
-
-    OGRLIBKMLDataSource *poDS = new OGRLIBKMLDataSource(m_poKmlFactory);
+    OGRLIBKMLDataSource *poDS = new OGRLIBKMLDataSource();
 
     if (!poDS->Create(pszName, papszOptions))
     {

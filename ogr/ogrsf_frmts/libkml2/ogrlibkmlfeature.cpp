@@ -24,13 +24,10 @@
 
 using kmldom::AliasPtr;
 using kmldom::CameraPtr;
-using kmldom::ElementPtr;
-using kmldom::FeaturePtr;
-using kmldom::GeometryPtr;
+using kmldom::elementPtr;
 using kmldom::GroundOverlayPtr;
 using kmldom::IconPtr;
 using kmldom::ImagePyramidPtr;
-using kmldom::KmlFactory;
 using kmldom::LinkPtr;
 using kmldom::LocationPtr;
 using kmldom::ModelPtr;
@@ -43,8 +40,7 @@ using kmldom::ScalePtr;
 using kmldom::ViewVolumePtr;
 
 static CameraPtr feat2kmlcamera(const struct fieldconfig &oFC, int iHeading,
-                                int iTilt, int iRoll, OGRFeature *poOgrFeat,
-                                KmlFactory *poKmlFactory)
+                                int iTilt, int iRoll, OGRFeature *poOgrFeat)
 {
     const int iCameraLongitudeField =
         poOgrFeat->GetFieldIndex(oFC.camera_longitude_field);
@@ -67,17 +63,25 @@ static CameraPtr feat2kmlcamera(const struct fieldconfig &oFC, int iHeading,
     if (!bNeedCamera)
         return nullptr;
 
-    CameraPtr const camera = poKmlFactory->CreateCamera();
-    camera->set_latitude(poOgrFeat->GetFieldAsDouble(iCameraLatitudeField));
-    camera->set_longitude(poOgrFeat->GetFieldAsDouble(iCameraLongitudeField));
-    int isGX = FALSE;
-
+    CameraPtr const camera = kmldom::Camera::Make();
+    kmldom::LatitudePtr lat = kmldom::Latitude::Make();
+    lat->Consume(kmldom::Field::Create(
+        kmldom::Type_value, iCameraLatitudeField));
+    camera->Consume(lat);
+    kmldom::LongitudePtr lon = kmldom::Longitude::Make();
+    lon->Consume(kmldom::Field::Create(
+        kmldom::Type_value,
+        iCameraLongitudeField));
+    camera->Consume(lon);
+    
     if (iCameraAltitudeModeField >= 0 &&
         poOgrFeat->IsFieldSetAndNotNull(iCameraAltitudeModeField))
     {
-        const int nAltitudeMode = kmlAltitudeModeFromString(
-            poOgrFeat->GetFieldAsString(iCameraAltitudeModeField), isGX);
-        camera->set_altitudemode(nAltitudeMode);
+        kmldom::AltitudeModePtr altMode = kmldom::AltitudeMode::Make();
+        altMode->Consume(kmldom::Field::Create(
+            kmldom::Type_value,
+            iCameraAltitudeModeField));
+        camera->Consume(altMode);
     }
     else if (CPLTestBool(
                  CPLGetConfigOption("LIBKML_STRICT_COMPLIANCE", "TRUE")))
@@ -89,22 +93,43 @@ static CameraPtr feat2kmlcamera(const struct fieldconfig &oFC, int iHeading,
     if (iCameraAltitudeField >= 0 &&
         poOgrFeat->IsFieldSetAndNotNull(iCameraAltitudeField))
     {
-        camera->set_altitude(poOgrFeat->GetFieldAsDouble(iCameraAltitudeField));
+        kmldom::AltitudePtr alt = kmldom::Altitude::Make();
+        alt->Consume(kmldom::Field::Create(
+            kmldom::Type_value, iCameraAltitudeField));
+        camera->Consume(alt);
     }
     else if (CPLTestBool(
                  CPLGetConfigOption("LIBKML_STRICT_COMPLIANCE", "TRUE")))
     {
         CPLError(CE_Warning, CPLE_AppDefined,
                  "Camera should have an altitude/Z");
-        camera->set_altitude(0.0);
+        kmldom::AltitudePtr alt = kmldom::Altitude::Make();
+        alt->Consume(kmldom::Field::Create(
+            kmldom::Type_value, "0.0"));
+        camera->Consume(alt);
     }
 
     if (iHeading >= 0 && poOgrFeat->IsFieldSetAndNotNull(iHeading))
-        camera->set_heading(poOgrFeat->GetFieldAsDouble(iHeading));
+    {
+        kmldom::HeadingPtr heading = kmldom::Heading::Make();
+        heading->Consume(kmldom::Field::Create(
+            kmldom::Type_value, iHeading));
+        camera->Consume(heading);
+    }
     if (iTilt >= 0 && poOgrFeat->IsFieldSetAndNotNull(iTilt))
-        camera->set_tilt(poOgrFeat->GetFieldAsDouble(iTilt));
+    {
+        kmldom::TiltPtr tilt = kmldom::Tilt::Make();
+        tilt->Consume(kmldom::Field::Create(
+            kmldom::Type_value, iTilt));
+        camera->Consume(tilt);
+    }
     if (iRoll >= 0 && poOgrFeat->IsFieldSetAndNotNull(iRoll))
-        camera->set_roll(poOgrFeat->GetFieldAsDouble(iRoll));
+    {
+        kmldom::RollPtr roll = kmldom::Roll::Make();
+        roll->Consume(kmldom::Field::Create(
+            kmldom::Type_value, iRoll));
+        camera->Consume(roll);
+    }
 
     return camera;
 }
@@ -204,11 +229,10 @@ static void OGRLIBKMLGetMaxDimensions(const char *pszURL, int nTileSize,
 /*                              feat2kml()                              */
 /************************************************************************/
 
-FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
-                    OGRFeature *poOgrFeat, KmlFactory *poKmlFactory,
-                    int bUseSimpleField)
+elementPtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
+                    OGRFeature *poOgrFeat, int bUseSimpleField)
 {
-    FeaturePtr poKmlFeature = nullptr;
+    elementPtr poKmlFeature = nullptr;
     const auto &oFC = poOgrLayer->GetFieldConfig();
 
     /***** geometry *****/
@@ -225,8 +249,7 @@ FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
     if (iPhotoOverlay >= 0 && poOgrFeat->IsFieldSetAndNotNull(iPhotoOverlay) &&
         poOgrGeom != nullptr && !poOgrGeom->IsEmpty() &&
         wkbFlatten(poOgrGeom->getGeometryType()) == wkbPoint &&
-        (camera = feat2kmlcamera(oFC, iHeading, iTilt, iRoll, poOgrFeat,
-                                 poKmlFactory)))
+        (camera = feat2kmlcamera(oFC, iHeading, iTilt, iRoll, poOgrFeat)))
     {
         const int iLeftFovField = poOgrFeat->GetFieldIndex(oFC.leftfovfield);
         const int iRightFovField = poOgrFeat->GetFieldIndex(oFC.rightfovfield);
@@ -385,16 +408,18 @@ FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
             (dfNear = poOgrFeat->GetFieldAsDouble(iNearField)) > 0)
         {
             const PhotoOverlayPtr poKmlPhotoOverlay =
-                poKmlFactory->CreatePhotoOverlay();
+                kmldom::PhotoOverlay::Make();
             poKmlFeature = poKmlPhotoOverlay;
 
-            const IconPtr poKmlIcon = poKmlFactory->CreateIcon();
-            poKmlPhotoOverlay->set_icon(poKmlIcon);
-            poKmlIcon->set_href(pszURL);
+            const IconPtr poKmlIcon = kmldom::Icon::Make();
+            poKmlPhotoOverlay->Consume(poKmlIcon);
+            kmldom::HrefPtr href = kmldom::Href::Make();
+            href->Consume(kmldom::Field::Create(kmldom::Type_value, pszURL));
+            poKmlIcon->Consume(href);
 
             const ViewVolumePtr poKmlViewVolume =
-                poKmlFactory->CreateViewVolume();
-            poKmlPhotoOverlay->set_viewvolume(poKmlViewVolume);
+                kmldom::ViewVolume::Make();
+            poKmlPhotoOverlay->Consume(poKmlViewVolume);
 
             const double dfLeftFov = poOgrFeat->GetFieldAsDouble(iLeftFovField);
             const double dfRightFov =
@@ -403,24 +428,53 @@ FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
                 poOgrFeat->GetFieldAsDouble(iBottomFovField);
             const double dfTopFov = poOgrFeat->GetFieldAsDouble(iTopFovField);
 
-            poKmlViewVolume->set_leftfov(dfLeftFov);
-            poKmlViewVolume->set_rightfov(dfRightFov);
-            poKmlViewVolume->set_bottomfov(dfBottomFov);
-            poKmlViewVolume->set_topfov(dfTopFov);
-            poKmlViewVolume->set_near(dfNear);
+            kmldom::LeftFovPtr leftFov = kmldom::LeftFov::Make();
+            leftFov->Consume(kmldom::Field::Create(
+                kmldom::Type_value, dfLeftFov));
+            poKmlViewVolume->Consume(leftFov);
+
+            kmldom::RightFovPtr rightFov = kmldom::RightFov::Make();
+            rightFov->Consume(kmldom::Field::Create(
+                kmldom::Type_value, dfRightFov));
+            poKmlViewVolume->Consume(rightFov);
+
+            kmldom::BottomFovPtr bottomFov = kmldom::BottomFov::Make();
+            bottomFov->Consume(kmldom::Field::Create(
+                kmldom::Type_value, dfBottomFov));
+            poKmlViewVolume->Consume(bottomFov);
+
+            kmldom::TopFovPtr topFov = kmldom::TopFov::Make();
+            topFov->Consume(kmldom::Field::Create(
+                kmldom::Type_value, dfTopFov));
+            poKmlViewVolume->Consume(topFov);
+
+            kmldom::NearPtr nearField = kmldom::Near::Make();
+            nearField->Consume(kmldom::Field::Create(
+                kmldom::Type_value, dfNear));
+            poKmlViewVolume->Consume(nearField);
 
             if (bIsTiledPhotoOverlay)
             {
                 const ImagePyramidPtr poKmlImagePyramid =
-                    poKmlFactory->CreateImagePyramid();
-                poKmlPhotoOverlay->set_imagepyramid(poKmlImagePyramid);
+                    kmldom::ImagePyramid::Make();
+                poKmlPhotoOverlay->Consume(poKmlImagePyramid);
 
-                poKmlImagePyramid->set_tilesize(nTileSize);
-                poKmlImagePyramid->set_maxwidth(nMaxWidth);
-                poKmlImagePyramid->set_maxheight(nMaxHeight);
-                poKmlImagePyramid->set_gridorigin(
-                    bGridOriginIsUpperLeft ? kmldom::GRIDORIGIN_UPPERLEFT
-                                           : kmldom::GRIDORIGIN_LOWERLEFT);
+                kmldom::TileSizePtr tileSize = kmldom::TileSize::Make();
+                tileSize->Consume(kmldom::Field::Create(
+                    kmldom::Type_value, nTileSize));
+                poKmlImagePyramid->Consume(tileSize);
+                kmldom::MaxWidthPtr maxWidth = kmldom::MaxWidth::Make();
+                maxWidth->Consume(kmldom::Field::Create(
+                    kmldom::Type_value, nMaxWidth));
+                poKmlImagePyramid->Consume(maxWidth);
+                kmldom::MaxHeightPtr maxHeight = kmldom::MaxHeight::Make();
+                maxHeight->Consume(kmldom::Field::Create(
+                    kmldom::Type_value, nMaxHeight));
+                poKmlImagePyramid->Consume(maxHeight);
+                kmldom::GridOriginPtr gridOrigin = kmldom::GridOrigin::Make();
+                gridOrigin->Consume(kmldom::Field::Create(
+                    kmldom::Type_value, bGridOriginIsUpperLeft ? 1 : 0));
+                poKmlImagePyramid->Consume(gridOrigin);
             }
 
             const int iPhotoOverlayShapeField =
@@ -431,18 +485,21 @@ FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
                 const char *pszShape =
                     poOgrFeat->GetFieldAsString(iPhotoOverlayShapeField);
                 if (EQUAL(pszShape, "rectangle"))
-                    poKmlPhotoOverlay->set_shape(kmldom::SHAPE_RECTANGLE);
+                    poKmlPhotoOverlay->Consume(kmldom::Field::Create(
+                        kmldom::Type_value, kmldom::kmlSHAPE_RECTANGLE));
                 else if (EQUAL(pszShape, "cylinder"))
-                    poKmlPhotoOverlay->set_shape(kmldom::SHAPE_CYLINDER);
+                    poKmlPhotoOverlay->Consume(kmldom::Field::Create(
+                        kmldom::Type_value, kmldom::kmlSHAPE_CYLINDER));
                 else if (EQUAL(pszShape, "sphere"))
-                    poKmlPhotoOverlay->set_shape(kmldom::SHAPE_SPHERE);
+                    poKmlPhotoOverlay->Consume(kmldom::Field::Create(
+                        kmldom::Type_value, kmldom::kmlSHAPE_SPHERE));
             }
 
-            ElementPtr poKmlElement = geom2kml(poOgrGeom, -1, poKmlFactory);
+            elementPtr poKmlElement = geom2kml(poOgrGeom, -1);
             if (!poKmlElement)
                 return nullptr;
 
-            poKmlPhotoOverlay->set_point(AsPoint(std::move(poKmlElement)));
+            poKmlPhotoOverlay->Consume(poKmlElement);
         }
     }
 
@@ -451,7 +508,7 @@ FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
         poOgrFeat->IsFieldSetAndNotNull(iNetworkLink))
     {
         const NetworkLinkPtr poKmlNetworkLink =
-            poKmlFactory->CreateNetworkLink();
+            kmldom::NetworkLink::Make();
         poKmlFeature = poKmlNetworkLink;
 
         const int iRefreshVisibility =
@@ -460,20 +517,30 @@ FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
         if (iRefreshVisibility >= 0 &&
             poOgrFeat->IsFieldSetAndNotNull(iRefreshVisibility))
         {
-            poKmlNetworkLink->set_refreshvisibility(
-                CPL_TO_BOOL(poOgrFeat->GetFieldAsInteger(iRefreshVisibility)));
+            kmldom::RefreshVisibilityPtr refreshVisibility =
+                kmldom::RefreshVisibility::Make();
+            refreshVisibility->Consume(kmldom::Field::Create(
+                kmldom::Type_value,
+                iRefreshVisibility));
+            poKmlNetworkLink->Consume(refreshVisibility);
         }
 
         const int iFlyToView =
             poOgrFeat->GetFieldIndex(oFC.networklink_flytoview_field);
 
         if (iFlyToView >= 0 && poOgrFeat->IsFieldSetAndNotNull(iFlyToView))
-            poKmlNetworkLink->set_flytoview(
-                CPL_TO_BOOL(poOgrFeat->GetFieldAsInteger(iFlyToView)));
+        {
+            poKmlNetworkLink->Consume(kmldom::FlyToViewPtr(kmldom::FlyToView::Make()));
+            poKmlNetworkLink->get_FlyToView()->Consume(kmldom::Field::Create(
+                kmldom::Type_value, iFlyToView));
+        }
 
-        const LinkPtr poKmlLink = poKmlFactory->CreateLink();
-        poKmlLink->set_href(poOgrFeat->GetFieldAsString(iNetworkLink));
-        poKmlNetworkLink->set_link(poKmlLink);
+        const LinkPtr poKmlLink = kmldom::Link::Make();
+        kmldom::HrefPtr href = kmldom::Href::Make();
+        href->Consume(kmldom::Field::Create(
+            kmldom::Type_value, iNetworkLink));
+        poKmlLink->Consume(href);
+        poKmlNetworkLink->Consume(poKmlLink);
 
         const int iRefreshMode =
             poOgrFeat->GetFieldIndex(oFC.networklink_refreshMode_field);
@@ -508,61 +575,94 @@ FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
                 dfViewRefreshTime = 0.0;
         }
 
+        kmldom::RefreshModePtr refreshMode = kmldom::RefreshMode::Make();
+
         if (dfRefreshInterval > 0)  // ATC 51
-            poKmlLink->set_refreshmode(kmldom::REFRESHMODE_ONINTERVAL);
+            refreshMode->Consume(
+                kmldom::Field::Create(kmldom::Type_value, "onInterval"));
         else if (iRefreshMode >= 0 &&
                  poOgrFeat->IsFieldSetAndNotNull(iRefreshMode))
         {
             const char *const pszRefreshMode =
                 poOgrFeat->GetFieldAsString(iRefreshMode);
             if (EQUAL(pszRefreshMode, "onChange"))
-                poKmlLink->set_refreshmode(kmldom::REFRESHMODE_ONCHANGE);
+                refreshMode->Consume(
+                    kmldom::Field::Create(kmldom::Type_value, "onChange"));
             else if (EQUAL(pszRefreshMode, "onInterval"))
-                poKmlLink->set_refreshmode(kmldom::REFRESHMODE_ONINTERVAL);
+                    refreshMode->Consume(kmldom::Field::Create(
+                        kmldom::Type_value, "onInterval"));
             else if (EQUAL(pszRefreshMode, "onExpire"))
-                poKmlLink->set_refreshmode(kmldom::REFRESHMODE_ONEXPIRE);
+                refreshMode->Consume(
+                    kmldom::Field::Create(kmldom::Type_value, "onExpire"));
         }
 
+        poKmlLink->Consume(refreshMode);
+
         if (dfRefreshInterval > 0)  // ATC 9
-            poKmlLink->set_refreshinterval(dfRefreshInterval);
+        {
+            kmldom::RefreshIntervalPtr refreshInterval =
+                kmldom::RefreshInterval::Make();
+            refreshInterval->Consume(kmldom::Field::Create(
+                kmldom::Type_value, dfRefreshInterval));
+            poKmlLink->Consume(refreshInterval);
+        }
+            
+        kmldom ::ViewRefreshModePtr viewRefreshMode =
+            kmldom::ViewRefreshMode::Make();
 
         if (dfViewRefreshTime > 0)  // ATC 51
-            poKmlLink->set_viewrefreshmode(kmldom::VIEWREFRESHMODE_ONSTOP);
+            viewRefreshMode->Consume(kmldom::ViewRefreshMode::CreateEnumField(
+                kmldom::kmlVIEWREFRESHMODE_ONSTOP));
         else if (iViewRefreshMode >= 0 &&
                  poOgrFeat->IsFieldSetAndNotNull(iViewRefreshMode))
         {
             const char *const pszViewRefreshMode =
                 poOgrFeat->GetFieldAsString(iViewRefreshMode);
             if (EQUAL(pszViewRefreshMode, "never"))
-                poKmlLink->set_viewrefreshmode(kmldom::VIEWREFRESHMODE_NEVER);
+                viewRefreshMode->Consume(kmldom::ViewRefreshMode::CreateEnumField(
+                    kmldom::kmlVIEWREFRESHMODE_NEVER));
             else if (EQUAL(pszViewRefreshMode, "onRequest"))
-                poKmlLink->set_viewrefreshmode(
-                    kmldom::VIEWREFRESHMODE_ONREQUEST);
+                viewRefreshMode->Consume(kmldom::ViewRefreshMode::CreateEnumField(
+                    kmldom::kmlVIEWREFRESHMODE_ONREQUEST));
             else if (EQUAL(pszViewRefreshMode, "onStop"))
-                poKmlLink->set_viewrefreshmode(kmldom::VIEWREFRESHMODE_ONSTOP);
+                viewRefreshMode->Consume(kmldom::ViewRefreshMode::CreateEnumField(
+                    kmldom::kmlVIEWREFRESHMODE_ONSTOP));
             else if (EQUAL(pszViewRefreshMode, "onRegion"))
-                poKmlLink->set_viewrefreshmode(
-                    kmldom::VIEWREFRESHMODE_ONREGION);
+                viewRefreshMode->Consume(kmldom::ViewRefreshMode::CreateEnumField(
+                    kmldom::kmlVIEWREFRESHMODE_ONREGION));
         }
 
+        poKmlLink->Consume(viewRefreshMode);
         if (dfViewRefreshTime > 0)  // ATC 9
-            poKmlLink->set_viewrefreshtime(dfViewRefreshTime);
-
+        {
+            kmldom::ViewRefreshTimePtr viewRefreshTime =
+                kmldom::ViewRefreshTime::Make();
+        viewRefreshTime->Consume(kmldom::Field::Create(
+            kmldom::Type_value, dfViewRefreshTime));
+        poKmlLink->Consume(viewRefreshTime);
+        }
+        
         if (iViewBoundScale >= 0 &&
             poOgrFeat->IsFieldSetAndNotNull(iViewBoundScale))
         {
-            const double dfViewBoundScale =
-                poOgrFeat->GetFieldAsDouble(iViewBoundScale);
-            if (dfViewBoundScale > 0)  // ATC 9
-                poKmlLink->set_viewboundscale(dfViewBoundScale);
+            kmldom::ViewBoundScalePtr viewBoundScale =
+                kmldom::ViewBoundScale::Make();
+            viewBoundScale->Consume(kmldom::Field::Create(
+                kmldom::Type_value,
+                iViewBoundScale));
+
+            if (poOgrFeat->GetFieldAsDouble(iViewBoundScale) > 0)  // ATC 9
+                poKmlLink->Consume(viewBoundScale);
         }
 
         if (iViewFormat >= 0 && poOgrFeat->IsFieldSetAndNotNull(iViewFormat))
         {
-            const char *const pszViewFormat =
-                poOgrFeat->GetFieldAsString(iViewFormat);
-            if (pszViewFormat[0] != '\0')  // ATC 46
-                poKmlLink->set_viewformat(pszViewFormat);
+            kmldom::ViewFormatPtr viewFormat = kmldom::ViewFormat::Make();
+            viewFormat->Consume(kmldom::Field::Create(
+                kmldom::Type_value, iViewFormat));
+
+            if (poOgrFeat->GetFieldAsString(iViewFormat)[0] != '\0')  // ATC 46
+                poKmlLink->Consume(viewFormat);
         }
 
         if (iHttpQuery >= 0 && poOgrFeat->IsFieldSetAndNotNull(iHttpQuery))
@@ -574,9 +674,13 @@ FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
                 strstr(pszHttpQuery, "[clientName]") != nullptr ||
                 strstr(pszHttpQuery, "[language]") != nullptr)  // ATC 47
             {
-                poKmlLink->set_httpquery(pszHttpQuery);
+                kmldom::HttpQueryPtr httpQuery = kmldom::HttpQuery::Make();
+                httpQuery->Consume(
+                    kmldom::Field::Create(kmldom::Type_value, pszHttpQuery));
+                poKmlLink->Consume(httpQuery);
             }
         }
+
     }
 
     // Model.
@@ -585,18 +689,30 @@ FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
              !poOgrGeom->IsEmpty() &&
              wkbFlatten(poOgrGeom->getGeometryType()) == wkbPoint)
     {
-        const PlacemarkPtr poKmlPlacemark = poKmlFactory->CreatePlacemark();
+        const PlacemarkPtr poKmlPlacemark = kmldom::Placemark::Make();
         poKmlFeature = poKmlPlacemark;
 
         const OGRPoint *const poOgrPoint = poOgrGeom->toPoint();
-        ModelPtr model = poKmlFactory->CreateModel();
+        ModelPtr model = kmldom::Model::Make();
 
-        LocationPtr location = poKmlFactory->CreateLocation();
-        model->set_location(location);
-        location->set_latitude(poOgrPoint->getY());
-        location->set_longitude(poOgrPoint->getX());
+        LocationPtr location = kmldom::Location::Make();
+        model->Consume(location);
+        kmldom::LatitudePtr latitude = kmldom::Latitude::Make();
+        latitude->Consume(kmldom::Field::Create(
+            kmldom::Type_value, poOgrPoint->getY()));
+        location->Consume(latitude);
+        kmldom::LongitudePtr longitude = kmldom::Longitude::Make();
+        longitude->Consume(
+            kmldom::Field::Create(kmldom::Type_value, poOgrPoint->getX()));
+        location->Consume(longitude);
         if (poOgrPoint->getCoordinateDimension() == 3)
-            location->set_altitude(poOgrPoint->getZ());
+        {
+            kmldom::AltitudePtr altitude = kmldom::Altitude::Make();
+
+            location->Consume(altitude);
+            altitude->Consume(kmldom::Field::Create(
+                kmldom::Type_value, poOgrPoint->getZ()));
+        }
 
         int isGX = FALSE;
         const int iAltitudeMode =
@@ -605,10 +721,13 @@ FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
         {
             const int nAltitudeMode = kmlAltitudeModeFromString(
                 poOgrFeat->GetFieldAsString(iAltitudeMode), isGX);
-            model->set_altitudemode(nAltitudeMode);
+            kmldom::AltitudeModePtr altitudeMode = kmldom::AltitudeMode::Make();
+            altitudeMode->Consume(kmldom::Field::Create(
+                kmldom::Type_value, nAltitudeMode));
+            model->Consume(altitudeMode);
 
             // ATC 55
-            if (nAltitudeMode != kmldom::ALTITUDEMODE_CLAMPTOGROUND &&
+            if (nAltitudeMode != kmldom::kmlALTITUDEMODE_CLAMPTOGROUND &&
                 poOgrPoint->getCoordinateDimension() != 3)
             {
                 if (CPLTestBool(
@@ -622,45 +741,74 @@ FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
             (iTilt >= 0 && poOgrFeat->IsFieldSetAndNotNull(iTilt)) ||
             (iRoll >= 0 && poOgrFeat->IsFieldSetAndNotNull(iRoll)))
         {
-            OrientationPtr const orientation =
-                poKmlFactory->CreateOrientation();
-            model->set_orientation(orientation);
+            OrientationPtr const orientation = kmldom::Orientation::Make();
+            model->Consume(orientation);
+            kmldom::HeadingPtr heading = kmldom::Heading::Make();
             if (iHeading >= 0 && poOgrFeat->IsFieldSetAndNotNull(iHeading))
-                orientation->set_heading(poOgrFeat->GetFieldAsDouble(iHeading));
+                heading->Consume(kmldom::Field::Create(
+                    kmldom::Type_value, iHeading));
             else
-                orientation->set_heading(0);
+                heading->Consume(kmldom::Field::Create(
+                    kmldom::Type_value, "0"));
+            orientation->Consume(heading);
+
+            kmldom::TiltPtr tilt = kmldom::Tilt::Make();
             if (iTilt >= 0 && poOgrFeat->IsFieldSetAndNotNull(iTilt))
-                orientation->set_tilt(poOgrFeat->GetFieldAsDouble(iTilt));
+                tilt->Consume(kmldom::Field::Create(
+                    kmldom::Type_value, iTilt));
             else
-                orientation->set_tilt(0);
+                tilt->Consume(kmldom::Field::Create(
+                    kmldom::Type_value, "0"));
+            orientation->Consume(tilt);
+
+            kmldom::RollPtr roll = kmldom::Roll::Make();
             if (iRoll >= 0 && poOgrFeat->IsFieldSetAndNotNull(iRoll))
-                orientation->set_roll(poOgrFeat->GetFieldAsDouble(iRoll));
+                roll->Consume(kmldom::Field::Create(
+                    kmldom::Type_value, iRoll));
             else
-                orientation->set_roll(0);
+                roll->Consume(kmldom::Field::Create(
+                    kmldom::Type_value, "0"));
+            orientation->Consume(roll);
         }
         const int iScaleX = poOgrFeat->GetFieldIndex(oFC.scalexfield);
         const int iScaleY = poOgrFeat->GetFieldIndex(oFC.scaleyfield);
         const int iScaleZ = poOgrFeat->GetFieldIndex(oFC.scalezfield);
 
-        const ScalePtr scale = poKmlFactory->CreateScale();
-        model->set_scale(scale);
+        const kmldom::ModelScalePtr scale = kmldom::ModelScale::Make();
+        model->Consume(scale);
+        kmldom::XPtr x = kmldom::X::Make();
         if (iScaleX >= 0 && poOgrFeat->IsFieldSetAndNotNull(iScaleX))
-            scale->set_x(poOgrFeat->GetFieldAsDouble(iScaleX));
+            x->Consume(kmldom::Field::Create(
+                kmldom::Type_value, iScaleX));
         else
-            scale->set_x(1.0);
-        if (iScaleY >= 0 && poOgrFeat->IsFieldSetAndNotNull(iScaleY))
-            scale->set_y(poOgrFeat->GetFieldAsDouble(iScaleY));
-        else
-            scale->set_y(1.0);
-        if (iScaleZ >= 0 && poOgrFeat->IsFieldSetAndNotNull(iScaleZ))
-            scale->set_z(poOgrFeat->GetFieldAsDouble(iScaleZ));
-        else
-            scale->set_z(1.0);
+            x->Consume(kmldom::Field::Create(
+                kmldom::Type_value, "1"));
+        scale->Consume(x);
 
-        const LinkPtr link = poKmlFactory->CreateLink();
-        model->set_link(link);
+        kmldom::YPtr y = kmldom::Y::Make();
+        if (iScaleY >= 0 && poOgrFeat->IsFieldSetAndNotNull(iScaleY))
+            y->Consume(kmldom::Field::Create(
+                kmldom::Type_value, iScaleY));
+        else
+            y->Consume(kmldom::Field::Create(
+                kmldom::Type_value, "1"));
+        scale->Consume(y);
+
+        kmldom::ZPtr z = kmldom::Z::Make();
+        if (iScaleZ >= 0 && poOgrFeat->IsFieldSetAndNotNull(iScaleZ))
+            z->Consume(kmldom::Field::Create(
+                kmldom::Type_value, iScaleZ));
+        else
+            z->Consume(kmldom::Field::Create(
+                kmldom::Type_value, "1"));
+        scale->Consume(z);
+
+        const kmldom::LinkPtr link = kmldom::Link::Make();
+        model->Consume(link);
         const char *const pszURL = poOgrFeat->GetFieldAsString(oFC.modelfield);
-        link->set_href(pszURL);
+        kmldom::HrefPtr href = kmldom::Href::Make();
+        href->Consume(kmldom::Field::Create(kmldom::Type_value, pszURL));
+        link->Consume(href);
 
         // Collada 3D file?
         if (EQUAL(CPLGetExtensionSafe(pszURL).c_str(), "dae") &&
@@ -707,37 +855,46 @@ FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
                             {
                                 if (!resourceMap)
                                     resourceMap =
-                                        poKmlFactory->CreateResourceMap();
+                                        kmldom::ResourceMap::Make();
                                 const AliasPtr alias =
-                                    poKmlFactory->CreateAlias();
+                                    kmldom::Alias::Make();
+                                kmldom::TargetHrefPtr targethref =
+                                    kmldom::TargetHref::Make();
+
                                 if (bIsURL && CPLIsFilenameRelative(osImage))
                                 {
                                     if (STARTS_WITH(pszURL, "http"))
-                                        alias->set_targethref(CPLSPrintf(
+                                        targethref->Consume(kmldom::Field::Create(kmldom::Type_value, CPLSPrintf(
                                             "%s/%s",
                                             CPLGetPathSafe(pszURL).c_str(),
-                                            osImage.c_str()));
+                                            osImage.c_str())));
                                     else
-                                        alias->set_targethref(
-                                            CPLFormFilenameSafe(
-                                                CPLGetPathSafe(pszURL).c_str(),
-                                                osImage, nullptr));
+                                        targethref->Consume(kmldom::Field::Create(kmldom::Type_value, CPLFormFilenameSafe(
+                                            CPLGetPathSafe(pszURL).c_str(),
+                                            osImage, nullptr)));
                                 }
                                 else
-                                    alias->set_targethref(osImage);
-                                alias->set_sourcehref(osImage);
-                                resourceMap->add_alias(alias);
+                                    targethref->Consume(kmldom::Field::Create(kmldom::Type_value,
+                                                        osImage));
+
+                                alias->Consume(targethref);
+                                kmldom::SourceHrefPtr sourcehref =
+                                    kmldom::SourceHref::Make();
+                                sourcehref->Consume(kmldom::Field::Create(kmldom::Type_value,
+                                                    osImage));
+                                alias->Consume(sourcehref);
+                                resourceMap->Consume(alias);
                             }
                         }
                     }
                 }
                 if (resourceMap)
-                    model->set_resourcemap(resourceMap);
+                    model->Consume(resourceMap);
                 VSIFCloseL(fp);
             }
         }
 
-        poKmlPlacemark->set_geometry(AsGeometry(model));
+        poKmlPlacemark->Consume(model);
     }
 
     // Camera.
@@ -748,21 +905,28 @@ FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
               (iTilt >= 0 && poOgrFeat->IsFieldSetAndNotNull(iTilt)) ||
               (iRoll >= 0 && poOgrFeat->IsFieldSetAndNotNull(iRoll))))
     {
-        const PlacemarkPtr poKmlPlacemark = poKmlFactory->CreatePlacemark();
+        const PlacemarkPtr poKmlPlacemark = kmldom::Placemark::Make();
         poKmlFeature = poKmlPlacemark;
 
         const OGRPoint *const poOgrPoint = poOgrGeom->toPoint();
-        camera = poKmlFactory->CreateCamera();
-        camera->set_latitude(poOgrPoint->getY());
-        camera->set_longitude(poOgrPoint->getX());
-        int isGX = FALSE;
+        camera = kmldom::Camera::Make();
+        kmldom::LatitudePtr latitude = kmldom::Latitude::Make();
+        kmldom::LongitudePtr longitude = kmldom::Longitude::Make();
+        latitude->Consume(kmldom::Field::Create(
+            kmldom::Type_value, poOgrPoint->getY()));
+        longitude->Consume(kmldom::Field::Create(
+            kmldom::Type_value, poOgrPoint->getX()));
+        camera->Consume(latitude);
+        camera->Consume(longitude);
         const int iAltitudeMode =
             poOgrFeat->GetFieldIndex(oFC.altitudeModefield);
         if (poOgrFeat->IsFieldSetAndNotNull(iAltitudeMode))
         {
-            const int nAltitudeMode = kmlAltitudeModeFromString(
-                poOgrFeat->GetFieldAsString(iAltitudeMode), isGX);
-            camera->set_altitudemode(nAltitudeMode);
+            kmldom::AltitudeModePtr altitudeMode = kmldom::AltitudeMode::Make();
+            altitudeMode->Consume(kmldom::Field::Create(
+                kmldom::Type_value,
+                iAltitudeMode));
+            camera->Consume(altitudeMode);
         }
         else if (CPLTestBool(
                      CPLGetConfigOption("LIBKML_STRICT_COMPLIANCE", "TRUE")))
@@ -773,32 +937,52 @@ FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
 
         if (poOgrPoint->getCoordinateDimension() == 3)
         {
-            camera->set_altitude(poOgrPoint->getZ());
+            kmldom::AltitudePtr altitude = kmldom::Altitude::Make();
+            altitude->Consume(kmldom::Field::Create(
+                kmldom::Type_value, poOgrPoint->getZ()));
+            camera->Consume(altitude);
         }
         else if (CPLTestBool(
                      CPLGetConfigOption("LIBKML_STRICT_COMPLIANCE", "TRUE")))
         {
             CPLError(CE_Warning, CPLE_AppDefined,
                      "Camera should have an altitude/Z");
-            camera->set_altitude(0.0);
+            kmldom::AltitudePtr altitude = kmldom::Altitude::Make();
+            altitude->Consume(kmldom::Field::Create(kmldom::Type_value, "0.0"));
+            camera->Consume(altitude);
         }
 
         if (iHeading >= 0 && poOgrFeat->IsFieldSetAndNotNull(iHeading))
-            camera->set_heading(poOgrFeat->GetFieldAsDouble(iHeading));
+        {
+            kmldom::HeadingPtr heading = kmldom::Heading::Make();
+            heading->Consume(kmldom::Field::Create(
+                kmldom::Type_value, iHeading));
+            camera->Consume(heading);
+        }
         if (iTilt >= 0 && poOgrFeat->IsFieldSetAndNotNull(iTilt))
-            camera->set_tilt(poOgrFeat->GetFieldAsDouble(iTilt));
+        {
+            kmldom::TiltPtr tilt = kmldom::Tilt::Make();
+            tilt->Consume(kmldom::Field::Create(
+                kmldom::Type_value, iTilt));
+            camera->Consume(tilt);
+        }
         if (iRoll >= 0 && poOgrFeat->IsFieldSetAndNotNull(iRoll))
-            camera->set_roll(poOgrFeat->GetFieldAsDouble(iRoll));
-        poKmlPlacemark->set_abstractview(camera);
+        {
+            kmldom::RollPtr roll = kmldom::Roll::Make();
+            roll->Consume(kmldom::Field::Create(
+                kmldom::Type_value, iRoll));
+            camera->Consume(roll);
+        }
+        poKmlPlacemark->Consume(camera);
     }
     else if (!poKmlFeature)
     {
-        const PlacemarkPtr poKmlPlacemark = poKmlFactory->CreatePlacemark();
+        const PlacemarkPtr poKmlPlacemark = kmldom::Placemark::Make();
         poKmlFeature = poKmlPlacemark;
 
         if (poOgrGeom)
         {
-            ElementPtr poKmlElement = geom2kml(poOgrGeom, -1, poKmlFactory);
+            elementPtr poKmlElement = geom2kml(poOgrGeom, -1);
             if (!poKmlElement)
             {
                 CPLError(CE_Failure, CPLE_AppDefined,
@@ -807,22 +991,20 @@ FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS, OGRLIBKMLLayer *poOgrLayer,
                 return nullptr;
             }
 
-            poKmlPlacemark->set_geometry(AsGeometry(std::move(poKmlElement)));
+            poKmlPlacemark->Consume(poKmlElement);
         }
     }
 
     if (!camera)
-        camera = feat2kmlcamera(oFC, iHeading, iTilt, iRoll, poOgrFeat,
-                                poKmlFactory);
+        camera = feat2kmlcamera(oFC, iHeading, iTilt, iRoll, poOgrFeat);
     if (camera)
-        poKmlFeature->set_abstractview(camera);
+        poKmlFeature->Consume(camera);
 
     /***** style *****/
-    featurestyle2kml(poOgrDS, poOgrLayer, poOgrFeat, poKmlFactory,
-                     poKmlFeature);
+    featurestyle2kml(poOgrDS, poOgrLayer, poOgrFeat, poKmlFeature);
 
     /***** fields *****/
-    field2kml(poOgrFeat, poOgrLayer, poKmlFactory, poKmlFeature,
+    field2kml(poOgrFeat, poOgrLayer, poKmlFeature,
               bUseSimpleField, oFC);
 
     return poKmlFeature;
@@ -840,31 +1022,74 @@ kml2feat(PlacemarkPtr poKmlPlacemark, OGRLIBKMLDataSource *poOgrDS,
     kml2featurestyle(poKmlPlacemark, poOgrDS, poOgrLayer, poOgrFeat);
 
     /***** geometry *****/
-    if (poKmlPlacemark->has_geometry())
+    if (poKmlPlacemark->has_GxMultiTrack())
     {
-        OGRGeometry *const poOgrGeom =
-            kml2geom(poKmlPlacemark->get_geometry(), poOgrSRS);
+        OGRGeometry *const poOgrGeom = 
+            kml2geom(poKmlPlacemark->get_GxMultiTrack(), poOgrSRS);
         poOgrFeat->SetGeometryDirectly(poOgrGeom);
     }
-    else if (poKmlPlacemark->has_abstractview() &&
-             poKmlPlacemark->get_abstractview()->IsA(kmldom::Type_Camera))
+    else if (poKmlPlacemark->has_GxTrack())
     {
-        const CameraPtr &camera = AsCamera(poKmlPlacemark->get_abstractview());
-        if (camera->has_longitude() && camera->has_latitude())
+        OGRGeometry *const poOgrGeom = 
+            kml2geom(poKmlPlacemark->get_GxTrack(), poOgrSRS);
+        poOgrFeat->SetGeometryDirectly(poOgrGeom);
+    }
+    else if (poKmlPlacemark->has_LinearRing())
+    {
+        OGRGeometry *const poOgrGeom = 
+            kml2geom(poKmlPlacemark->get_LinearRing(), poOgrSRS);
+        poOgrFeat->SetGeometryDirectly(poOgrGeom);
+    }
+    else if (poKmlPlacemark->has_LineString())
+    {
+        OGRGeometry *const poOgrGeom =
+            kml2geom(poKmlPlacemark->get_LineString(), poOgrSRS);
+        poOgrFeat->SetGeometryDirectly(poOgrGeom);
+    }
+    else if (poKmlPlacemark->has_Model())
+    {
+        OGRGeometry *const poOgrGeom = 
+            kml2geom(poKmlPlacemark->get_Model(), poOgrSRS);
+        poOgrFeat->SetGeometryDirectly(poOgrGeom);
+    }
+    else if (poKmlPlacemark->has_MultiGeometry())
+    {
+        OGRGeometry *const poOgrGeom = 
+            kml2geom(poKmlPlacemark->get_MultiGeometry(), poOgrSRS);
+        poOgrFeat->SetGeometryDirectly(poOgrGeom);
+    }
+    else if (poKmlPlacemark->has_Point())
+    {
+        OGRGeometry *const poOgrGeom = 
+            kml2geom(poKmlPlacemark->get_Point(), poOgrSRS);
+        poOgrFeat->SetGeometryDirectly(poOgrGeom);
+    }
+    else if (poKmlPlacemark->has_Polygon())
+    {
+        OGRGeometry *const poOgrGeom = 
+            kml2geom(poKmlPlacemark->get_Polygon(), poOgrSRS);
+        poOgrFeat->SetGeometryDirectly(poOgrGeom);
+    }
+    else if (poKmlPlacemark->has_Camera())
+    {
+        const CameraPtr camera = poKmlPlacemark->get_Camera();
+        if (camera->has_Longitude() && camera->has_Latitude())
         {
-            if (camera->has_altitude())
+            if (camera->has_Altitude())
                 poOgrFeat->SetGeometryDirectly(new OGRPoint(
-                    camera->get_longitude(), camera->get_latitude(),
-                    camera->get_altitude()));
+                    std::stod(camera->get_Longitude()->get_value()),
+                    std::stod(camera->get_Latitude()->get_value()),
+                    std::stod(camera->get_Altitude()->get_value())));
             else
                 poOgrFeat->SetGeometryDirectly(new OGRPoint(
-                    camera->get_longitude(), camera->get_latitude()));
+                    std::stod(camera->get_Longitude()->get_value()),
+                    std::stod(camera->get_Latitude()->get_value())));
             poOgrFeat->GetGeometryRef()->assignSpatialReference(poOgrSRS);
         }
     }
 
     /***** fields *****/
-    kml2field(poOgrFeat, AsFeature(poKmlPlacemark),
+    kml2field(poOgrFeat, poKmlPlacemark,
               poOgrLayer->GetFieldConfig(), mapSimpleFieldNameToOgrFieldIx);
 
     return poOgrFeat;
@@ -879,21 +1104,21 @@ OGRFeature *kmlgroundoverlay2feat(
     OGRFeature *poOgrFeat = new OGRFeature(poOgrFeatDefn);
 
     /***** geometry *****/
-    if (poKmlOverlay->has_latlonbox())
+    if (poKmlOverlay->has_LatLonBox())
     {
         OGRGeometry *const poOgrGeom =
-            kml2geom_latlonbox(poKmlOverlay->get_latlonbox(), poOgrSRS);
+            kml2geom_latlonbox(poKmlOverlay->get_LatLonBox(), poOgrSRS);
         poOgrFeat->SetGeometryDirectly(poOgrGeom);
     }
-    else if (poKmlOverlay->has_gx_latlonquad())
+    else if (poKmlOverlay->has_GxLatLonQuad())
     {
         OGRGeometry *const poOgrGeom =
-            kml2geom_latlonquad(poKmlOverlay->get_gx_latlonquad(), poOgrSRS);
+            kml2geom_latlonquad(poKmlOverlay->get_GxLatLonQuad(), poOgrSRS);
         poOgrFeat->SetGeometryDirectly(poOgrGeom);
     }
 
     /***** fields *****/
-    kml2field(poOgrFeat, AsFeature(poKmlOverlay), poOgrLayer->GetFieldConfig(),
+    kml2field(poOgrFeat, poKmlOverlay, poOgrLayer->GetFieldConfig(),
               mapSimpleFieldNameToOgrFieldIx);
 
     return poOgrFeat;

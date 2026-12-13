@@ -42,8 +42,7 @@
 #include <set>
 
 void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
-               kmldom::KmlFactory *poKmlFactory,
-               kmldom::FeaturePtr poKmlPlacemark, int bUseSimpleField,
+               kmldom::elementPtr poKmlFeature, int bUseSimpleField,
                const fieldconfig &oFC);
 
 /******************************************************************************
@@ -51,7 +50,7 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
 ******************************************************************************/
 
 void kml2field(
-    OGRFeature *poOgrFeat, kmldom::FeaturePtr poKmlFeature,
+    OGRFeature *poOgrFeat, kmldom::featurePtr poKmlFeature,
     const fieldconfig &oFC,
     const std::map<std::string, int> &mapSimpleFieldNameToOgrFieldIx);
 
@@ -60,7 +59,6 @@ void kml2field(
 ******************************************************************************/
 
 kmldom::SimpleFieldPtr FieldDef2kml(const OGRFieldDefn *poOgrFieldDef,
-                                    kmldom::KmlFactory *poKmlFactory,
                                     bool bApproxOK, const fieldconfig &oFC);
 
 /******************************************************************************

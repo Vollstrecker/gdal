@@ -19,46 +19,36 @@
 #include "ogr_p.h"
 #include "cpl_vsi_error.h"
 
-using kmlbase::Attributes;
-using kmldom::ContainerPtr;
+using kmlbase::ZipFilePtr;
+using kmldom::AtomAuthorPtr;
+using kmldom::AtomEmailPtr;
+using kmldom::AtomNamePtr;
+using kmldom::AtomUriPtr;
+using kmldom::DescriptionPtr;
 using kmldom::DocumentPtr;
-using kmldom::ElementPtr;
-using kmldom::FeaturePtr;
+using kmldom::elementPtr;
 using kmldom::FolderPtr;
-using kmldom::KmlFactory;
+using kmldom::HrefPtr;
+using kmldom::KmlParserPtr;
 using kmldom::KmlPtr;
 using kmldom::LinkPtr;
 using kmldom::LinkSnippetPtr;
+using kmldom::NamePtr;
 using kmldom::NetworkLinkControlPtr;
 using kmldom::NetworkLinkPtr;
+using kmldom::OpenPtr;
 using kmldom::SchemaPtr;
 using kmldom::SnippetPtr;
-using kmldom::StyleSelectorPtr;
-using kmlengine::KmzFile;
+using kmldom::VisibilityPtr;
 
 /************************************************************************/
 /*                           OGRLIBKMLParse()                           */
 /************************************************************************/
 
-static ElementPtr OGRLIBKMLParse(const std::string &oKml, std::string *posError)
+static elementPtr OGRLIBKMLParse(const std::string &oKml)
 {
-    try
-    {
-        // To allow reading files using an explicit namespace prefix like
-        // <kml:kml> we need to use ParseNS (see #6981). But if we use ParseNS,
-        // we have issues reading gx: elements. So use ParseNS only when we have
-        // errors with Parse. This is not completely satisfactory...
-        ElementPtr element = kmldom::Parse(oKml, posError);
-        if (!element)
-            element = kmldom::ParseNS(oKml, posError);
-        return element;
-    }
-    catch (const std::exception &ex)
-    {
-        CPLError(CE_Failure, CPLE_AppDefined,
-                 "LIBKML: libstdc++ exception during Parse() : %s", ex.what());
-        return nullptr;
-    }
+    KmlParserPtr parser = kmldom::KmlParser::Create();
+    return parser->Parse(oKml);
 }
 
 /******************************************************************************
@@ -70,13 +60,12 @@ static ElementPtr OGRLIBKMLParse(const std::string &oKml, std::string *posError)
 
 ******************************************************************************/
 
-OGRLIBKMLDataSource::OGRLIBKMLDataSource(KmlFactory *poKmlFactory)
+OGRLIBKMLDataSource::OGRLIBKMLDataSource()
     : papoLayers(nullptr), nLayers(0), nAllocated(0), bUpdate(false),
       bUpdated(false), m_papszOptions(nullptr), m_isKml(false),
       m_poKmlDSKml(nullptr), m_poKmlDSContainer(nullptr),
       m_poKmlUpdate(nullptr), m_isKmz(false), m_poKmlDocKml(nullptr),
-      m_poKmlDocKmlRoot(nullptr), m_poKmlStyleKml(nullptr), m_isDir(false),
-      m_poKmlFactory(poKmlFactory)
+      m_poKmlDocKmlRoot(nullptr), m_poKmlStyleKml(nullptr), m_isDir(false)
 {
 }
 
@@ -187,99 +176,6 @@ static void OGRLIBKMLPreProcessInput(std::string &oKml)
     }
 }
 
-/************************************************************************/
-/*                       OGRLIBKMLRemoveSpaces()                        */
-/************************************************************************/
-
-static void OGRLIBKMLRemoveSpaces(std::string &osKml,
-                                  const std::string &osNeedle)
-{
-    size_t nPos = 0;
-    const std::string osLtNeedle(std::string("<").append(osNeedle));
-    std::string osTmp;
-    std::string osRet;
-    while (true)
-    {
-        auto nPosNew = osKml.find(osLtNeedle, nPos);
-        if (nPosNew == std::string::npos)
-        {
-            osRet.append(osKml, nPos);
-            break;
-        }
-        const size_t nPosOri = nPosNew;
-        nPosNew = osKml.find(">\n", nPosNew);
-        if (nPosNew == std::string::npos || nPosNew + 2 == osKml.size())
-        {
-            osRet.append(osKml, nPos);
-            break;
-        }
-        // Skip \n character
-        osRet.append(osKml, nPos, nPosNew - nPos + 1);
-        nPos = nPosNew + 2;
-
-        // Remove leading spaces of "    </{osNeedle}>"
-        osTmp.clear();
-        for (size_t nPosTmp = nPosOri - 1; osKml[nPosTmp] == ' '; nPosTmp--)
-        {
-            osTmp += ' ';
-        }
-        osTmp += "</";
-        osTmp += osNeedle;
-        osTmp += '>';
-        nPosNew = osKml.find(osTmp, nPos);
-        if (nPosNew != std::string::npos)
-        {
-            osRet.append(osKml, nPos, nPosNew - nPos);
-            osRet += "</";
-            osRet += osNeedle;
-            osRet += '>';
-            nPos = nPosNew + osTmp.size();
-        }
-        else
-        {
-            osRet.append(osKml, nPos);
-            break;
-        }
-    }
-    osKml = std::move(osRet);
-}
-
-/************************************************************************/
-/*                     OGRLIBKMLPostProcessOutput()                     */
-/************************************************************************/
-
-// Substitute deprecated <Snippet> by <snippet> since libkml currently
-// only supports Snippet but ogckml22.xsd has deprecated it in favor of snippet.
-static void OGRLIBKMLPostProcessOutput(std::string &oKml)
-{
-    // Manually add <?xml> node since libkml does not produce it currently
-    // and this is useful in some circumstances (#5407).
-    if (!(oKml.size() >= 2 && oKml[0] == '<' && oKml[1] == '?'))
-        oKml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" + oKml;
-
-    size_t nPos = 0;
-    while (true)
-    {
-        nPos = oKml.find("<Snippet>", nPos);
-        if (nPos == std::string::npos)
-        {
-            break;
-        }
-        oKml[nPos + 1] = 's';
-        nPos = oKml.find("</Snippet>", nPos);
-        if (nPos == std::string::npos)
-        {
-            break;
-        }
-        oKml[nPos + 2] = 's';
-    }
-
-    // Fix indentation problems.
-    OGRLIBKMLRemoveSpaces(oKml, "snippet");
-    OGRLIBKMLRemoveSpaces(oKml, "linkSnippet");
-    OGRLIBKMLRemoveSpaces(oKml, "SimpleData");
-}
-
 /******************************************************************************
  Method to write a single file ds .kml at ds destroy.
 
@@ -293,9 +189,9 @@ bool OGRLIBKMLDataSource::WriteKml()
 {
     std::string oKmlFilename = GetDescription();
 
-    if (m_poKmlDSContainer && m_poKmlDSContainer->IsA(kmldom::Type_Document))
+    if (m_poKmlDSContainer && m_poKmlDSContainer->Type() == kmldom::Type_Document)
     {
-        DocumentPtr poKmlDocument = AsDocument(m_poKmlDSContainer);
+        DocumentPtr poKmlDocument = std::static_pointer_cast<kmldom::Document>(m_poKmlDSContainer);
 
         ParseDocumentOptions(m_poKmlDSKml, poKmlDocument);
 
@@ -306,20 +202,20 @@ bool OGRLIBKMLDataSource::WriteKml()
             if ((poKmlSchema = papoLayers[iLayer]->GetKmlSchema()))
             {
                 const size_t nKmlSchemas =
-                    poKmlDocument->get_schema_array_size();
+                    poKmlDocument->get_Schema_array_size();
                 SchemaPtr poKmlSchema2 = nullptr;
 
                 for (size_t iKmlSchema = 0; iKmlSchema < nKmlSchemas;
                      iKmlSchema++)
                 {
                     poKmlSchema2 =
-                        poKmlDocument->get_schema_array_at(iKmlSchema);
+                        poKmlDocument->get_Schema_array_at(iKmlSchema);
                     if (poKmlSchema2 == poKmlSchema)
                         break;
                 }
 
                 if (poKmlSchema2 != poKmlSchema)
-                    poKmlDocument->add_schema(poKmlSchema);
+                    poKmlDocument->Consume(poKmlSchema);
             }
 
             papoLayers[iLayer]->Finalize(poKmlDocument);
@@ -331,8 +227,7 @@ bool OGRLIBKMLDataSource::WriteKml()
     }
 
     std::string oKmlOut;
-    oKmlOut = kmldom::SerializePretty(m_poKmlDSKml);
-    OGRLIBKMLPostProcessOutput(oKmlOut);
+    oKmlOut = kmlconvenience::SerializePretty(m_poKmlDSKml);
 
     bool bRet = true;
     if (!oKmlOut.empty())
@@ -357,33 +252,9 @@ bool OGRLIBKMLDataSource::WriteKml()
 /*                      OGRLIBKMLCreateOGCKml22()                       */
 /************************************************************************/
 
-static KmlPtr OGRLIBKMLCreateOGCKml22(KmlFactory *poFactory,
-                                      CSLConstList papszOptions = nullptr)
+static KmlPtr OGRLIBKMLCreateOGCKml22(CSLConstList papszOptions = nullptr)
 {
-    const char *pszAuthorName = CSLFetchNameValue(papszOptions, "AUTHOR_NAME");
-    const char *pszAuthorURI = CSLFetchNameValue(papszOptions, "AUTHOR_URI");
-    const char *pszAuthorEmail =
-        CSLFetchNameValue(papszOptions, "AUTHOR_EMAIL");
-    const char *pszLink = CSLFetchNameValue(papszOptions, "LINK");
-    const bool bWithAtom = pszAuthorName != nullptr ||
-                           pszAuthorURI != nullptr ||
-                           pszAuthorEmail != nullptr || pszLink != nullptr;
-
-    KmlPtr kml = poFactory->CreateKml();
-    if (bWithAtom)
-    {
-        const char *kAttrs[] = {"xmlns", "http://www.opengis.net/kml/2.2",
-                                "xmlns:atom", "http://www.w3.org/2005/Atom",
-                                nullptr};
-        kml->AddUnknownAttributes(Attributes::Create(kAttrs));
-    }
-    else
-    {
-        const char *kAttrs[] = {"xmlns", "http://www.opengis.net/kml/2.2",
-                                nullptr};
-        kml->AddUnknownAttributes(Attributes::Create(kAttrs));
-    }
-    return kml;
+    return kmldom::Kml::Make();
 }
 
 /******************************************************************************
@@ -429,22 +300,21 @@ bool OGRLIBKMLDataSource::WriteKmz()
         if (!m_poKmlDocKmlRoot)
         {
             m_poKmlDocKmlRoot =
-                OGRLIBKMLCreateOGCKml22(m_poKmlFactory, m_papszOptions);
+                OGRLIBKMLCreateOGCKml22(m_papszOptions);
 
-            auto kml = AsKml(m_poKmlDocKmlRoot);
+            KmlPtr kml = std::static_pointer_cast<kmldom::Kml>(m_poKmlDocKmlRoot);
             if (m_poKmlDocKml)
             {
                 if (kml)
                 {
-                    kml->set_feature(m_poKmlDocKml);
+                    kml->Consume(m_poKmlDocKml);
                 }
             }
 
-            ParseDocumentOptions(std::move(kml), AsDocument(m_poKmlDocKml));
+            ParseDocumentOptions(std::move(kml), std::static_pointer_cast<kmldom::Document>(m_poKmlDocKml));
         }
 
-        std::string oKmlOut = kmldom::SerializePretty(m_poKmlDocKmlRoot);
-        OGRLIBKMLPostProcessOutput(oKmlOut);
+        std::string oKmlOut = kmlconvenience::SerializePretty(m_poKmlDocKmlRoot);
 
         if (CPLCreateFileInZip(hZIP, "doc.kml", nullptr) != CE_None ||
             CPLWriteFileInZip(hZIP, oKmlOut.data(),
@@ -460,17 +330,17 @@ bool OGRLIBKMLDataSource::WriteKmz()
     /***** loop though the layers and write them *****/
     for (int iLayer = 0; iLayer < nLayers && !m_poKmlUpdate; iLayer++)
     {
-        ContainerPtr poKmlContainer = papoLayers[iLayer]->GetKmlLayer();
+        elementPtr poKmlContainer = papoLayers[iLayer]->GetKmlLayer();
 
-        if (poKmlContainer->IsA(kmldom::Type_Document))
+        if (poKmlContainer->Type() ==kmldom::Type_Document)
         {
-            DocumentPtr poKmlDocument = AsDocument(poKmlContainer);
+            DocumentPtr poKmlDocument = std::static_pointer_cast<kmldom::Document>(poKmlContainer);
             SchemaPtr poKmlSchema = papoLayers[iLayer]->GetKmlSchema();
 
-            if (!poKmlDocument->get_schema_array_size() && poKmlSchema &&
-                poKmlSchema->get_simplefield_array_size())
+            if (!poKmlDocument->get_Schema_array_size() && poKmlSchema &&
+                poKmlSchema->get_SimpleField_array_size())
             {
-                poKmlDocument->add_schema(std::move(poKmlSchema));
+                poKmlDocument->Consume(std::move(poKmlSchema));
             }
 
             papoLayers[iLayer]->Finalize(std::move(poKmlDocument));
@@ -480,15 +350,14 @@ bool OGRLIBKMLDataSource::WriteKmz()
         // make it and add the container.
         KmlPtr poKmlKml = nullptr;
 
-        if (!(poKmlKml = AsKml(papoLayers[iLayer]->GetKmlLayerRoot())))
+        if (!(poKmlKml = std::static_pointer_cast<kmldom::Kml>(papoLayers[iLayer]->GetKmlLayerRoot())))
         {
-            poKmlKml = OGRLIBKMLCreateOGCKml22(m_poKmlFactory);
+            poKmlKml = OGRLIBKMLCreateOGCKml22();
 
-            poKmlKml->set_feature(poKmlContainer);
+            poKmlKml->Consume(poKmlContainer);
         }
 
-        std::string oKmlOut = kmldom::SerializePretty(poKmlKml);
-        OGRLIBKMLPostProcessOutput(oKmlOut);
+        std::string oKmlOut = kmlconvenience::SerializePretty(poKmlKml);
 
         if (iLayer == 0 && CPLTestBool(pszUseDocKml))
         {
@@ -513,11 +382,10 @@ bool OGRLIBKMLDataSource::WriteKmz()
     /***** write the style table *****/
     if (m_poKmlStyleKml)
     {
-        KmlPtr poKmlKml = OGRLIBKMLCreateOGCKml22(m_poKmlFactory);
+        KmlPtr poKmlKml = OGRLIBKMLCreateOGCKml22();
 
-        poKmlKml->set_feature(m_poKmlStyleKml);
-        std::string oKmlOut = kmldom::SerializePretty(poKmlKml);
-        OGRLIBKMLPostProcessOutput(oKmlOut);
+        poKmlKml->Consume(m_poKmlStyleKml);
+        std::string oKmlOut = kmlconvenience::SerializePretty(poKmlKml);
 
         if (CPLCreateFileInZip(hZIP, "style/", nullptr) != CE_None ||
             CPLCreateFileInZip(hZIP, "style/style.kml", nullptr) != CE_None ||
@@ -570,19 +438,18 @@ bool OGRLIBKMLDataSource::WriteDir()
         if (!m_poKmlDocKmlRoot)
         {
             m_poKmlDocKmlRoot =
-                OGRLIBKMLCreateOGCKml22(m_poKmlFactory, m_papszOptions);
-            auto kml = AsKml(m_poKmlDocKmlRoot);
+                OGRLIBKMLCreateOGCKml22(m_papszOptions);
+            KmlPtr kml = std::static_pointer_cast<kmldom::Kml>(m_poKmlDocKmlRoot);
             if (kml)
             {
                 if (m_poKmlDocKml)
-                    kml->set_feature(m_poKmlDocKml);
+                    kml->Consume(m_poKmlDocKml);
             }
 
-            ParseDocumentOptions(std::move(kml), AsDocument(m_poKmlDocKml));
+            ParseDocumentOptions(std::move(kml), std::static_pointer_cast<kmldom::Document>(m_poKmlDocKml));
         }
 
-        std::string oKmlOut = kmldom::SerializePretty(m_poKmlDocKmlRoot);
-        OGRLIBKMLPostProcessOutput(oKmlOut);
+        std::string oKmlOut = kmlconvenience::SerializePretty(m_poKmlDocKmlRoot);
 
         const std::string osOutfile =
             CPLFormFilenameSafe(GetDescription(), "doc.kml", nullptr);
@@ -604,17 +471,17 @@ bool OGRLIBKMLDataSource::WriteDir()
     /***** loop though the layers and write them *****/
     for (int iLayer = 0; iLayer < nLayers && !m_poKmlUpdate; iLayer++)
     {
-        ContainerPtr poKmlContainer = papoLayers[iLayer]->GetKmlLayer();
+        elementPtr poKmlContainer = papoLayers[iLayer]->GetKmlLayer();
 
-        if (poKmlContainer->IsA(kmldom::Type_Document))
+        if (poKmlContainer->Type() == kmldom::Type_Document)
         {
-            DocumentPtr poKmlDocument = AsDocument(poKmlContainer);
+            DocumentPtr poKmlDocument = std::static_pointer_cast<kmldom::Document>(poKmlContainer);
             SchemaPtr poKmlSchema = papoLayers[iLayer]->GetKmlSchema();
 
-            if (!poKmlDocument->get_schema_array_size() && poKmlSchema &&
-                poKmlSchema->get_simplefield_array_size())
+            if (!poKmlDocument->get_Schema_array_size() && poKmlSchema &&
+                poKmlSchema->get_SimpleField_array_size())
             {
-                poKmlDocument->add_schema(std::move(poKmlSchema));
+                poKmlDocument->Consume(std::move(poKmlSchema));
             }
 
             papoLayers[iLayer]->Finalize(std::move(poKmlDocument));
@@ -624,15 +491,14 @@ bool OGRLIBKMLDataSource::WriteDir()
         // make it and add the container.
         KmlPtr poKmlKml = nullptr;
 
-        if (!(poKmlKml = AsKml(papoLayers[iLayer]->GetKmlLayerRoot())))
+        if (!(poKmlKml = std::static_pointer_cast<kmldom::Kml>(papoLayers[iLayer]->GetKmlLayerRoot())))
         {
-            poKmlKml = OGRLIBKMLCreateOGCKml22(m_poKmlFactory);
+            poKmlKml = OGRLIBKMLCreateOGCKml22();
 
-            poKmlKml->set_feature(poKmlContainer);
+            poKmlKml->Consume(poKmlContainer);
         }
 
-        std::string oKmlOut = kmldom::SerializePretty(poKmlKml);
-        OGRLIBKMLPostProcessOutput(oKmlOut);
+        std::string oKmlOut = kmlconvenience::SerializePretty(poKmlKml);
 
         const std::string osOutfile = CPLFormFilenameSafe(
             GetDescription(), papoLayers[iLayer]->GetFileName(), nullptr);
@@ -654,11 +520,10 @@ bool OGRLIBKMLDataSource::WriteDir()
     /***** write the style table *****/
     if (m_poKmlStyleKml)
     {
-        KmlPtr poKmlKml = OGRLIBKMLCreateOGCKml22(m_poKmlFactory);
+        KmlPtr poKmlKml = OGRLIBKMLCreateOGCKml22();
 
-        poKmlKml->set_feature(m_poKmlStyleKml);
-        std::string oKmlOut = kmldom::SerializePretty(poKmlKml);
-        OGRLIBKMLPostProcessOutput(oKmlOut);
+        poKmlKml->Consume(m_poKmlStyleKml);
+        std::string oKmlOut = kmlconvenience::SerializePretty(poKmlKml);
 
         const std::string osOutfile =
             CPLFormFilenameSafe(GetDescription(), "style.kml", nullptr);
@@ -761,13 +626,13 @@ SchemaPtr OGRLIBKMLDataSource::FindSchema(const char *pszSchemaUrl)
         pszID = CPLStrdup(pszSchemaUrl + 1);
 
         /***** kml *****/
-        if (IsKml() && m_poKmlDSContainer->IsA(kmldom::Type_Document))
-            poKmlDocument = AsDocument(m_poKmlDSContainer);
+        if (IsKml() && m_poKmlDSContainer->Type() == kmldom::Type_Document)
+            poKmlDocument = std::static_pointer_cast<kmldom::Document>(m_poKmlDSContainer);
 
         /***** kmz *****/
         else if ((IsKmz() || IsDir()) && m_poKmlDocKml &&
-                 m_poKmlDocKml->IsA(kmldom::Type_Document))
-            poKmlDocument = AsDocument(m_poKmlDocKml);
+                 m_poKmlDocKml->Type() == kmldom::Type_Document)
+            poKmlDocument = std::static_pointer_cast<kmldom::Document>(m_poKmlDocKml);
     }
     else if (const char *pszPound = strchr(pszSchemaUrl, '#'))
     {
@@ -780,24 +645,24 @@ SchemaPtr OGRLIBKMLDataSource::FindSchema(const char *pszSchemaUrl)
         pszSchemaName = CPLStrdup(pszSchemaUrl);
 
         /***** kml *****/
-        if (IsKml() && m_poKmlDSContainer->IsA(kmldom::Type_Document))
-            poKmlDocument = AsDocument(m_poKmlDSContainer);
+        if (IsKml() && m_poKmlDSContainer->Type() == kmldom::Type_Document)
+            poKmlDocument = std::static_pointer_cast<kmldom::Document>(m_poKmlDSContainer);
 
         /***** kmz *****/
 
         else if ((IsKmz() || IsDir()) && m_poKmlDocKml &&
-                 m_poKmlDocKml->IsA(kmldom::Type_Document))
-            poKmlDocument = AsDocument(m_poKmlDocKml);
+                 m_poKmlDocKml->Type() == kmldom::Type_Document)
+            poKmlDocument = std::static_pointer_cast<kmldom::Document>(m_poKmlDocKml);
     }
 
     if (poKmlDocument)
     {
-        size_t nKmlSchemas = poKmlDocument->get_schema_array_size();
+        size_t nKmlSchemas = poKmlDocument->get_Schema_array_size();
 
         for (size_t iKmlSchema = 0; iKmlSchema < nKmlSchemas; iKmlSchema++)
         {
             SchemaPtr poKmlSchema =
-                poKmlDocument->get_schema_array_at(iKmlSchema);
+                poKmlDocument->get_Schema_array_at(iKmlSchema);
             if (poKmlSchema->has_id() && pszID)
             {
                 if (EQUAL(pszID, poKmlSchema->get_id().c_str()))
@@ -845,7 +710,7 @@ SchemaPtr OGRLIBKMLDataSource::FindSchema(const char *pszSchemaUrl)
 OGRLIBKMLLayer *OGRLIBKMLDataSource::AddLayer(
     const char *pszLayerName, OGRwkbGeometryType eGType,
     const OGRSpatialReference *poSRS, OGRLIBKMLDataSource *poOgrDS,
-    ElementPtr poKmlRoot, ContainerPtr poKmlContainer, const char *pszFileName,
+    elementPtr poKmlRoot, elementPtr poKmlContainer, const char *pszFileName,
     bool bNew, bool bUpdateIn, int nGuess)
 {
     // Build unique layer name
@@ -891,47 +756,120 @@ OGRLIBKMLLayer *OGRLIBKMLDataSource::AddLayer(
 
 ******************************************************************************/
 
-int OGRLIBKMLDataSource::ParseLayers(ContainerPtr poKmlContainer, bool bRecurse)
+int OGRLIBKMLDataSource::ParseLayers(elementPtr poKmlContainer, bool bRecurse)
 {
     /***** if container is null just bail now *****/
     if (!poKmlContainer)
         return 0;
 
-    const size_t nKmlFeatures = poKmlContainer->get_feature_array_size();
+    DocumentPtr document = nullptr;
+    FolderPtr folder = nullptr;
+    size_t nKmlFeatures = 0;
+
+    if (poKmlContainer->Type() == kmldom::Type_Document)
+    {
+        document =
+            std::static_pointer_cast<kmldom::Document>(poKmlContainer);
+        nKmlFeatures = document->get_Feature_array_size();
+    }
+    else if (poKmlContainer->Type() == kmldom::Type_Folder)
+    {
+        folder = std::static_pointer_cast<kmldom::Folder>(poKmlContainer);
+        nKmlFeatures = folder->get_Feature_array_size();
+    }
 
     /***** loop over the container to separate the style, layers, etc *****/
 
     int nResult = 0;
     for (size_t iKmlFeature = 0; iKmlFeature < nKmlFeatures; iKmlFeature++)
     {
-        FeaturePtr poKmlFeat =
-            poKmlContainer->get_feature_array_at(iKmlFeature);
+        elementPtr poKmlFeat = nullptr;
+
+        if (document)
+            poKmlFeat = document->get_Feature_array_at(iKmlFeature);
+        else if (folder)
+            poKmlFeat = folder->get_Feature_array_at(iKmlFeature);
 
         /***** container *****/
 
-        if (poKmlFeat->IsA(kmldom::Type_Container))
+        if (poKmlFeat->Type() == kmldom::Type_Document || poKmlFeat->Type() == kmldom::Type_Folder)
         {
             if (bRecurse)
             {
                 /***** see if the container has a name *****/
+                NamePtr featurename = nullptr;
 
+                switch (poKmlFeat->Type())
+                {
+                    case kmldom::Type_Document:
+                        featurename =
+                            std::static_pointer_cast<kmldom::Document>(
+                                poKmlFeat)
+                                ->get_Name();
+                        break;
+                    case kmldom::Type_Folder:
+                        featurename =
+                            std::static_pointer_cast<kmldom::Folder>(poKmlFeat)
+                                ->get_Name();
+                        break;
+                    case kmldom::Type_GroundOverlay:
+                        featurename =
+                            std::static_pointer_cast<kmldom::GroundOverlay>(
+                                poKmlFeat)
+                                ->get_Name();
+                        break;
+                    case kmldom::Type_GxTour:
+                        featurename =
+                            std::static_pointer_cast<kmldom::GxTour>(poKmlFeat)
+                                ->get_Name();
+                        break;
+                    case kmldom::Type_NetworkLink:
+                        featurename =
+                            std::static_pointer_cast<kmldom::NetworkLink>(
+                                poKmlFeat)
+                                ->get_Name();
+                        break;
+                    case kmldom::Type_PhotoOverlay:
+                        featurename =
+                            std::static_pointer_cast<kmldom::PhotoOverlay>(
+                                poKmlFeat)
+                                ->get_Name();
+                        break;
+                    case kmldom::Type_Placemark:
+                        featurename =
+                            std::static_pointer_cast<kmldom::Placemark>(
+                                poKmlFeat)
+                                ->get_Name();
+                        break;
+                    case kmldom::Type_ScreenOverlay:
+                        featurename =
+                            std::static_pointer_cast<kmldom::ScreenOverlay>(
+                                poKmlFeat)
+                                ->get_Name();
+                        break;
+                    default:
+                        break;
+                }
                 std::string oKmlFeatName;
-                if (poKmlFeat->has_name())
+                if (featurename != nullptr)
                 {
                     /* Strip leading and trailing spaces */
-                    const char *l_pszName = poKmlFeat->get_name().c_str();
-                    while (*l_pszName == ' ' || *l_pszName == '\n' ||
-                           *l_pszName == '\r' || *l_pszName == '\t')
-                        l_pszName++;
-                    oKmlFeatName = l_pszName;
-                    int nSize = (int)oKmlFeatName.size();
-                    while (nSize > 0 && (oKmlFeatName[nSize - 1] == ' ' ||
-                                         oKmlFeatName[nSize - 1] == '\n' ||
-                                         oKmlFeatName[nSize - 1] == '\r' ||
-                                         oKmlFeatName[nSize - 1] == '\t'))
+                    oKmlFeatName = featurename->get_value();
+
+                    const std::string::size_type nStart =
+                        oKmlFeatName.find_first_not_of(" \n\r\t");
+
+                    if (nStart == std::string::npos)
                     {
-                        nSize--;
-                        oKmlFeatName.resize(nSize);
+                        oKmlFeatName.clear();
+                    }
+                    else
+                    {
+                        const std::string::size_type nEnd =
+                            oKmlFeatName.find_last_not_of(" \n\r\t");
+
+                        oKmlFeatName =
+                            oKmlFeatName.substr(nStart, nEnd - nStart + 1);
                     }
                 }
                 /***** use the feature index number as the name *****/
@@ -947,11 +885,11 @@ int OGRLIBKMLDataSource::ParseLayers(ContainerPtr poKmlContainer, bool bRecurse)
                 /***** create the layer *****/
 
                 AddLayer(oKmlFeatName.c_str(), wkbUnknown, nullptr, this,
-                         nullptr, AsContainer(poKmlFeat), "", false, bUpdate,
+                         nullptr, poKmlFeat, "", false, bUpdate,
                          static_cast<int>(nKmlFeatures));
 
                 /***** check if any features are another layer *****/
-                ParseLayers(AsContainer(poKmlFeat), true);
+                ParseLayers(poKmlFeat, true);
             }
         }
         else
@@ -973,40 +911,48 @@ int OGRLIBKMLDataSource::ParseLayers(ContainerPtr poKmlContainer, bool bRecurse)
 
 ******************************************************************************/
 
-static ContainerPtr GetContainerFromRoot(KmlFactory *poKmlFactory,
-                                         ElementPtr poKmlRoot)
+static elementPtr GetContainerFromRoot(elementPtr poKmlRoot)
 {
-    ContainerPtr poKmlContainer = nullptr;
-
-    const bool bReadGroundOverlay =
-        CPLTestBool(CPLGetConfigOption("LIBKML_READ_GROUND_OVERLAY", "YES"));
+    elementPtr poKmlContainer = nullptr;
 
     if (poKmlRoot)
     {
         /***** skip over the <kml> we want the container *****/
-        if (poKmlRoot->IsA(kmldom::Type_kml))
+        if (poKmlRoot->Type() == kmldom::Type_Kml)
         {
-            KmlPtr poKmlKml = AsKml(poKmlRoot);
+            KmlPtr poKmlKml = std::static_pointer_cast<kmldom::Kml>(poKmlRoot);
 
-            if (poKmlKml && poKmlKml->has_feature())
+            if (poKmlKml)
             {
-                FeaturePtr poKmlFeat = poKmlKml->get_feature();
-
-                if (poKmlFeat->IsA(kmldom::Type_Container))
-                    poKmlContainer = AsContainer(poKmlFeat);
-                else if (poKmlFeat->IsA(kmldom::Type_Placemark) ||
-                         (bReadGroundOverlay &&
-                          poKmlFeat->IsA(kmldom::Type_GroundOverlay)))
+                if (poKmlKml->has_Document())
+                    poKmlContainer = poKmlKml->get_Document();
+                else if (poKmlKml->has_Folder())
+                    poKmlContainer = poKmlKml->get_Folder();
+                else if (poKmlKml->has_GroundOverlay())
                 {
-                    poKmlContainer = poKmlFactory->CreateDocument();
-                    poKmlContainer->add_feature(
-                        kmldom::AsFeature(kmlengine::Clone(poKmlFeat)));
+                    poKmlContainer = kmldom::Document::Make();
+                    poKmlContainer->Consume(poKmlKml->get_GroundOverlay());
                 }
+                else if (poKmlKml->has_GxTour())
+                    poKmlContainer = poKmlKml->get_GxTour();
+                else if (poKmlKml->has_NetworkLink())
+                    poKmlContainer = poKmlKml->get_NetworkLink();
+                else if (poKmlKml->has_NetworkLinkControl())
+                    poKmlContainer = poKmlKml->get_NetworkLinkControl();
+                else if (poKmlKml->has_PhotoOverlay())
+                    poKmlContainer = poKmlKml->get_PhotoOverlay();
+                else if (poKmlKml->has_Placemark())
+                {
+                    poKmlContainer = kmldom::Document::Make();
+                    poKmlContainer->Consume(poKmlKml->get_Placemark());
+                }
+                else if (poKmlKml->has_ScreenOverlay())
+                    poKmlContainer = poKmlKml->get_ScreenOverlay();
             }
         }
-        else if (poKmlRoot->IsA(kmldom::Type_Container))
+        else if (poKmlRoot->Type() == kmldom::Type_Document || poKmlRoot->Type() == kmldom::Type_Folder)
         {
-            poKmlContainer = AsContainer(std::move(poKmlRoot));
+            poKmlContainer = poKmlRoot;
         }
     }
 
@@ -1022,7 +968,7 @@ int OGRLIBKMLDataSource::ParseIntoStyleTable(std::string *poKmlStyleKml,
 {
     /***** parse the kml into the dom *****/
     std::string oKmlErrors;
-    ElementPtr poKmlRoot = OGRLIBKMLParse(*poKmlStyleKml, &oKmlErrors);
+    elementPtr poKmlRoot = OGRLIBKMLParse(*poKmlStyleKml);
 
     if (!poKmlRoot)
     {
@@ -1031,15 +977,15 @@ int OGRLIBKMLDataSource::ParseIntoStyleTable(std::string *poKmlStyleKml,
         return false;
     }
 
-    ContainerPtr poKmlContainer = nullptr;
+    elementPtr poKmlContainer = nullptr;
 
     if (!(poKmlContainer =
-              GetContainerFromRoot(m_poKmlFactory, std::move(poKmlRoot))))
+              GetContainerFromRoot(poKmlRoot)))
     {
         return false;
     }
 
-    ParseStyles(AsDocument(std::move(poKmlContainer)), &m_poStyleTable);
+    ParseStyles(std::static_pointer_cast<kmldom::Document>(std::move(poKmlContainer)), &m_poStyleTable);
     m_osStylePath = pszMyStylePath;
 
     return true;
@@ -1055,7 +1001,7 @@ int OGRLIBKMLDataSource::ParseIntoStyleTable(std::string *poKmlStyleKml,
 
 ******************************************************************************/
 
-int OGRLIBKMLDataSource::OpenKml(const char *pszFilename, int bUpdateIn)
+int OGRLIBKMLDataSource::OpenKml(const char *pszFilename, bool bUpdateIn)
 {
     std::string oKmlKml;
     std::string osBuffer;
@@ -1091,7 +1037,7 @@ int OGRLIBKMLDataSource::OpenKml(const char *pszFilename, int bUpdateIn)
     /***** parse the kml into the DOM *****/
     std::string oKmlErrors;
 
-    m_poKmlDSKml = AsKml(OGRLIBKMLParse(oKmlKml, &oKmlErrors));
+    m_poKmlDSKml = std::static_pointer_cast<kmldom::Kml>(OGRLIBKMLParse(oKmlKml));
 
     if (!m_poKmlDSKml)
     {
@@ -1103,7 +1049,7 @@ int OGRLIBKMLDataSource::OpenKml(const char *pszFilename, int bUpdateIn)
 
     /***** get the container from root  *****/
     if (!(m_poKmlDSContainer =
-              GetContainerFromRoot(m_poKmlFactory, m_poKmlDSKml)))
+              GetContainerFromRoot(m_poKmlDSKml)))
     {
         CPLError(CE_Failure, CPLE_OpenFailed, "ERROR parsing kml %s :%s %s",
                  pszFilename, "This file does not fit the OGR model,",
@@ -1115,7 +1061,7 @@ int OGRLIBKMLDataSource::OpenKml(const char *pszFilename, int bUpdateIn)
     m_isKml = true;
 
     /***** get the styles *****/
-    ParseStyles(AsDocument(m_poKmlDSContainer), &m_poStyleTable);
+    ParseStyles(std::static_pointer_cast<kmldom::Document>(m_poKmlDSContainer), &m_poStyleTable);
 
     /***** parse for layers *****/
     int nPlacemarks = ParseLayers(m_poKmlDSContainer, false);
@@ -1125,9 +1071,19 @@ int OGRLIBKMLDataSource::OpenKml(const char *pszFilename, int bUpdateIn)
     {
         std::string layername_default(CPLGetBasenameSafe(pszFilename));
 
-        if (m_poKmlDSContainer->has_name())
+        if (m_poKmlDSContainer->Type() == kmldom::Type_Document)
         {
-            layername_default = m_poKmlDSContainer->get_name();
+            DocumentPtr doc =
+                std::static_pointer_cast<kmldom::Document>(m_poKmlDSContainer);
+            if (doc->has_Name())
+                layername_default = doc->get_Name()->get_value();
+        }
+        else if (m_poKmlDSContainer->Type() == kmldom::Type_Folder)
+        {
+            FolderPtr doc =
+                std::static_pointer_cast<kmldom::Folder>(m_poKmlDSContainer);
+            if (doc->has_Name())
+                layername_default = doc->get_Name()->get_value();
         }
 
         AddLayer(layername_default.c_str(), wkbUnknown, nullptr, this,
@@ -1150,7 +1106,7 @@ int OGRLIBKMLDataSource::OpenKml(const char *pszFilename, int bUpdateIn)
 
 ******************************************************************************/
 
-int OGRLIBKMLDataSource::OpenKmz(const char *pszFilename, int bUpdateIn)
+int OGRLIBKMLDataSource::OpenKmz(const char *pszFilename, bool bUpdateIn)
 {
     std::string oKmlKmz;
     char szBuffer[1024 + 1] = {};
@@ -1176,7 +1132,7 @@ int OGRLIBKMLDataSource::OpenKmz(const char *pszFilename, int bUpdateIn)
     }
     VSIFCloseL(fp);
 
-    KmzFile *poKmlKmzfile = KmzFile::OpenFromString(oKmlKmz);
+    ZipFilePtr poKmlKmzfile = kmlbase::ZipFile::Create(oKmlKmz);
 
     if (!poKmlKmzfile)
     {
@@ -1190,14 +1146,14 @@ int OGRLIBKMLDataSource::OpenKmz(const char *pszFilename, int bUpdateIn)
     /***** read the doc.kml *****/
     std::string oKmlKml;
     std::string oKmlKmlPath;
-    if (!poKmlKmzfile->ReadKmlAndGetPath(&oKmlKml, &oKmlKmlPath))
+    if (!poKmlKmzfile->Read(oKmlKml, &oKmlKmlPath))
     {
         return FALSE;
     }
 
     /***** parse the kml into the DOM *****/
     std::string oKmlErrors;
-    ElementPtr poKmlDocKmlRoot = OGRLIBKMLParse(oKmlKml, &oKmlErrors);
+    elementPtr poKmlDocKmlRoot = OGRLIBKMLParse(oKmlKml);
 
     if (!poKmlDocKmlRoot)
     {
@@ -1209,10 +1165,10 @@ int OGRLIBKMLDataSource::OpenKmz(const char *pszFilename, int bUpdateIn)
     }
 
     /***** Get the child container from root. *****/
-    ContainerPtr poKmlContainer = nullptr;
+    elementPtr poKmlContainer = nullptr;
 
     if (!(poKmlContainer =
-              GetContainerFromRoot(m_poKmlFactory, poKmlDocKmlRoot)))
+              GetContainerFromRoot(poKmlDocKmlRoot)))
     {
         CPLError(CE_Failure, CPLE_OpenFailed, "ERROR parsing %s from %s :%s",
                  oKmlKmlPath.c_str(), pszFilename,
@@ -1223,63 +1179,82 @@ int OGRLIBKMLDataSource::OpenKmz(const char *pszFilename, int bUpdateIn)
 
     /***** loop over the container looking for network links *****/
 
-    size_t nKmlFeatures = poKmlContainer->get_feature_array_size();
+    size_t nKmlFeatures = 0;
+
+    if (poKmlContainer->Type() == kmldom::Type_Document)
+        nKmlFeatures = std::static_pointer_cast<kmldom::Document>(poKmlContainer)->get_Feature_array_size();
+    else if (poKmlContainer->Type() == kmldom::Type_Folder)
+        nKmlFeatures = std::static_pointer_cast<kmldom::Folder>(poKmlContainer)
+                           ->get_Feature_array_size();
     int nLinks = 0;
 
     for (size_t iKmlFeature = 0; iKmlFeature < nKmlFeatures; iKmlFeature++)
     {
-        FeaturePtr poKmlFeat =
-            poKmlContainer->get_feature_array_at(iKmlFeature);
+        elementPtr poKmlFeat;
+
+        if (poKmlContainer->Type() == kmldom::Type_Document)
+            poKmlFeat =
+                std::static_pointer_cast<kmldom::Document>(poKmlContainer)
+                    ->get_Feature_array_at(iKmlFeature);
+        else if (poKmlContainer->Type() == kmldom::Type_Folder)
+            poKmlFeat =
+                std::static_pointer_cast<kmldom::Folder>(poKmlContainer)
+                    ->get_Feature_array_at(iKmlFeature);
 
         /***** is it a network link? *****/
-        if (!poKmlFeat->IsA(kmldom::Type_NetworkLink))
+        if (poKmlFeat->Type() != kmldom::Type_NetworkLink)
             continue;
 
-        NetworkLinkPtr poKmlNetworkLink = AsNetworkLink(poKmlFeat);
+        NetworkLinkPtr poKmlNetworkLink = std::static_pointer_cast<kmldom::NetworkLink>(poKmlFeat);
 
         /***** does it have a link? *****/
-        if (!poKmlNetworkLink->has_link())
+        if (!poKmlNetworkLink->has_Link())
             continue;
 
-        LinkPtr poKmlLink = poKmlNetworkLink->get_link();
+        LinkPtr poKmlLink = poKmlNetworkLink->get_Link();
 
         /***** does the link have a href? *****/
-        if (!poKmlLink->has_href())
+        if (!poKmlLink->has_Href())
             continue;
 
-        const kmlengine::Href oKmlHref(poKmlLink->get_href());
+        const HrefPtr oKmlHref(poKmlLink->get_Href());
 
         /***** is the link relative? *****/
-        if (oKmlHref.IsRelativePath())
+        const std::string href = oKmlHref->get_value();
+
+        const bool relative = href.find("://") == std::string::npos &&
+                              !href.empty() && href[0] != '/';
+
+        if (relative)
         {
             nLinks++;
 
             std::string oKml;
-            if (poKmlKmzfile->ReadFile(oKmlHref.get_path().c_str(), &oKml))
+            if (poKmlKmzfile->Read(href.c_str(), &oKml))
             {
                 /***** parse the kml into the DOM *****/
                 oKmlErrors.clear();
-                ElementPtr poKmlLyrRoot = OGRLIBKMLParse(oKml, &oKmlErrors);
+                elementPtr poKmlLyrRoot = OGRLIBKMLParse(oKml);
 
                 if (!poKmlLyrRoot)
                 {
                     CPLError(CE_Failure, CPLE_OpenFailed,
                              "ERROR parsing kml layer %s from %s :%s",
-                             oKmlHref.get_path().c_str(), pszFilename,
+                             href.c_str(), pszFilename,
                              oKmlErrors.c_str());
 
                     continue;
                 }
 
                 /***** get the container from root  *****/
-                ContainerPtr poKmlLyrContainer =
-                    GetContainerFromRoot(m_poKmlFactory, poKmlLyrRoot);
+                elementPtr poKmlLyrContainer =
+                    GetContainerFromRoot(poKmlLyrRoot);
 
                 if (!poKmlLyrContainer)
                 {
                     CPLError(CE_Failure, CPLE_OpenFailed,
                              "ERROR parsing kml layer %s from %s :%s",
-                             oKmlHref.get_path().c_str(), pszFilename,
+                             href.c_str(), pszFilename,
                              oKmlErrors.c_str());
 
                     continue;
@@ -1287,13 +1262,13 @@ int OGRLIBKMLDataSource::OpenKmz(const char *pszFilename, int bUpdateIn)
 
                 /***** create the layer *****/
                 const std::string osLayerName =
-                    poKmlNetworkLink->has_name()
-                        ? poKmlNetworkLink->get_name()
-                        : CPLGetBasenameSafe(oKmlHref.get_path().c_str());
+                    poKmlNetworkLink->has_Name()
+                        ? poKmlNetworkLink->get_Name()->get_value()
+                        : CPLGetBasenameSafe(href.c_str());
 
                 AddLayer(osLayerName.c_str(), wkbUnknown, nullptr, this,
                          std::move(poKmlLyrRoot), poKmlLyrContainer,
-                         oKmlHref.get_path().c_str(), false, bUpdateIn,
+                         href.c_str(), false, bUpdateIn,
                          static_cast<int>(nKmlFeatures));
 
                 /***** check if any features are another layer *****/
@@ -1318,7 +1293,7 @@ int OGRLIBKMLDataSource::OpenKmz(const char *pszFilename, int bUpdateIn)
          */
 
         /***** get the styles *****/
-        ParseStyles(AsDocument(poKmlContainer), &m_poStyleTable);
+        ParseStyles(std::static_pointer_cast<kmldom::Document>(poKmlContainer), &m_poStyleTable);
 
         /***** parse for layers *****/
         const int nPlacemarks = ParseLayers(poKmlContainer, false);
@@ -1328,11 +1303,21 @@ int OGRLIBKMLDataSource::OpenKmz(const char *pszFilename, int bUpdateIn)
         {
             std::string layername_default(CPLGetBasenameSafe(pszFilename));
 
-            if (poKmlContainer->has_name())
+            if (poKmlContainer->Type() == kmldom::Type_Document)
             {
-                layername_default = poKmlContainer->get_name();
+                DocumentPtr doc =
+                    std::static_pointer_cast<kmldom::Document>(poKmlContainer);
+                if (doc->has_Name())
+                    layername_default = doc->get_Name()->get_value();
             }
-
+            else if (poKmlContainer->Type() == kmldom::Type_Folder)
+            {
+                FolderPtr doc =
+                    std::static_pointer_cast<kmldom::Folder>(poKmlContainer);
+                if (doc->has_Name())
+                    layername_default = doc->get_Name()->get_value();
+            }
+            
             AddLayer(layername_default.c_str(), wkbUnknown, nullptr, this,
                      std::move(poKmlDocKmlRoot), poKmlContainer, pszFilename,
                      false, bUpdateIn, 1);
@@ -1343,11 +1328,11 @@ int OGRLIBKMLDataSource::OpenKmz(const char *pszFilename, int bUpdateIn)
 
     /***** read the style table if it has one *****/
     std::string oKmlStyleKml;
-    if (poKmlKmzfile->ReadFile("style/style.kml", &oKmlStyleKml))
+    if (poKmlKmzfile->Read("style/style.kml", &oKmlStyleKml))
         ParseIntoStyleTable(&oKmlStyleKml, "style/style.kml");
 
     /***** cleanup *****/
-    delete poKmlKmzfile;
+    poKmlKmzfile.reset();
     m_isKmz = true;
 
     return TRUE;
@@ -1363,7 +1348,7 @@ int OGRLIBKMLDataSource::OpenKmz(const char *pszFilename, int bUpdateIn)
 
 ******************************************************************************/
 
-int OGRLIBKMLDataSource::OpenDir(const char *pszFilename, int bUpdateIn)
+int OGRLIBKMLDataSource::OpenDir(const char *pszFilename, bool bUpdateIn)
 {
     char **papszDirList = VSIReadDir(pszFilename);
 
@@ -1414,7 +1399,7 @@ int OGRLIBKMLDataSource::OpenDir(const char *pszFilename, int bUpdateIn)
 
         /***** parse the kml into the DOM *****/
         std::string oKmlErrors;
-        ElementPtr poKmlRoot = OGRLIBKMLParse(oKmlKml, &oKmlErrors);
+        elementPtr poKmlRoot = OGRLIBKMLParse(oKmlKml);
 
         if (!poKmlRoot)
         {
@@ -1426,9 +1411,9 @@ int OGRLIBKMLDataSource::OpenDir(const char *pszFilename, int bUpdateIn)
         }
 
         /***** Get the container from the root *****/
-        ContainerPtr poKmlContainer = nullptr;
+        DocumentPtr poKmlContainer = nullptr;
 
-        if (!(poKmlContainer = GetContainerFromRoot(m_poKmlFactory, poKmlRoot)))
+        if (!(poKmlContainer = std::static_pointer_cast<kmldom::Document>(GetContainerFromRoot(poKmlRoot))))
         {
             CPLError(CE_Failure, CPLE_OpenFailed, "ERROR parsing kml %s :%s %s",
                      pszFilename, "This file does not fit the OGR model,",
@@ -1439,7 +1424,7 @@ int OGRLIBKMLDataSource::OpenDir(const char *pszFilename, int bUpdateIn)
         /***** is it a style table? *****/
         if (EQUAL(papszDirList[iFile], "style.kml"))
         {
-            ParseStyles(AsDocument(poKmlContainer), &m_poStyleTable);
+            ParseStyles(poKmlContainer, &m_poStyleTable);
             m_osStylePath = "style.kml";
             continue;
         }
@@ -1451,8 +1436,8 @@ int OGRLIBKMLDataSource::OpenDir(const char *pszFilename, int bUpdateIn)
         }
 
         const std::string osLayerName =
-            poKmlContainer->has_name()
-                ? poKmlContainer->get_name()
+            poKmlContainer->has_Name()
+                ? poKmlContainer->get_Name()->get_value()
                 : std::string(CPLGetBasenameSafe(osFilePath.c_str()));
 
         /***** create the layer *****/
@@ -1596,32 +1581,49 @@ static bool IsValidPhoneNumber(const char *pszPhoneNumber)
 /*                          SetCommonOptions()                          */
 /************************************************************************/
 
-void OGRLIBKMLDataSource::SetCommonOptions(ContainerPtr poKmlContainer,
+void OGRLIBKMLDataSource::SetCommonOptions(elementPtr poKmlContainer,
                                            CSLConstList papszOptions)
 {
     const char *l_pszName = CSLFetchNameValue(papszOptions, "NAME");
     if (l_pszName != nullptr)
-        poKmlContainer->set_name(l_pszName);
+    {
+        NamePtr name = kmldom::Name::Make();
+        name->Consume(kmldom::Field::Create(kmldom::Type_value, l_pszName));
+        poKmlContainer->Consume(name);
+    }
 
     const char *pszVisibilility = CSLFetchNameValue(papszOptions, "VISIBILITY");
     if (pszVisibilility != nullptr)
-        poKmlContainer->set_visibility(CPLTestBool(pszVisibilility));
+    {
+        VisibilityPtr visibility = kmldom::Visibility::Make();
+        visibility->Consume(kmldom::Field::Create(kmldom::Type_value, pszVisibilility));
+        poKmlContainer->Consume(visibility);
+    }
 
     const char *pszOpen = CSLFetchNameValue(papszOptions, "OPEN");
     if (pszOpen != nullptr)
-        poKmlContainer->set_open(CPLTestBool(pszOpen));
+    {
+        OpenPtr open = kmldom::Open::Make();
+        open->Consume(
+            kmldom::Field::Create(kmldom::Type_value, pszOpen));
+        poKmlContainer->Consume(open);
+    }
 
     const char *pszSnippet = CSLFetchNameValue(papszOptions, "SNIPPET");
     if (pszSnippet != nullptr)
     {
-        SnippetPtr poKmlSnippet = m_poKmlFactory->CreateSnippet();
-        poKmlSnippet->set_text(pszSnippet);
-        poKmlContainer->set_snippet(poKmlSnippet);
+        SnippetPtr poKmlSnippet = kmldom::Snippet::Make();
+        poKmlSnippet->Consume(kmldom::Field::Create(kmldom::Type_value, pszSnippet));
+        poKmlContainer->Consume(poKmlSnippet);
     }
 
     const char *pszDescription = CSLFetchNameValue(papszOptions, "DESCRIPTION");
     if (pszDescription != nullptr)
-        poKmlContainer->set_description(pszDescription);
+    {
+        DescriptionPtr poKmlDescription = kmldom::Description::Make();
+        poKmlDescription->Consume(kmldom::Field::Create(kmldom::Type_value, pszDescription));
+        poKmlContainer->Consume(poKmlDescription);
+    }
 }
 
 /************************************************************************/
@@ -1635,7 +1637,7 @@ void OGRLIBKMLDataSource::ParseDocumentOptions(KmlPtr poKml,
     {
         const char *pszDocumentId =
             CSLFetchNameValueDef(m_papszOptions, "DOCUMENT_ID", "root_doc");
-        poKmlDocument->set_id(pszDocumentId);
+        poKmlDocument->Consume(kmldom::Field::Create(kmldom::Type_id, pszDocumentId));
 
         const char *pszAuthorName =
             CSLFetchNameValue(m_papszOptions, "AUTHOR_NAME");
@@ -1648,9 +1650,14 @@ void OGRLIBKMLDataSource::ParseDocumentOptions(KmlPtr poKml,
         if (pszAuthorName != nullptr || pszAuthorURI != nullptr ||
             pszAuthorEmail != nullptr)
         {
-            kmldom::AtomAuthorPtr author = m_poKmlFactory->CreateAtomAuthor();
+            kmldom::AtomAuthorPtr author = kmldom::AtomAuthor::Make();
             if (pszAuthorName != nullptr)
-                author->set_name(pszAuthorName);
+            {
+                AtomNamePtr name = kmldom::AtomName::Make();
+                name->Consume(
+                    kmldom::Field::Create(kmldom::Type_value, pszAuthorName));
+                author->Consume(name);
+            }
             if (pszAuthorURI != nullptr)
             {
                 // Ad-hoc validation. The ABNF is horribly complicated:
@@ -1658,7 +1665,10 @@ void OGRLIBKMLDataSource::ParseDocumentOptions(KmlPtr poKml,
                 if (STARTS_WITH(pszAuthorURI, "http://") ||
                     STARTS_WITH(pszAuthorURI, "https://"))
                 {
-                    author->set_uri(pszAuthorURI);
+                    AtomUriPtr uri = kmldom::AtomUri::Make();
+                    uri->Consume(
+                        kmldom::Field::Create(kmldom::Type_value, pszAuthorURI));
+                    author->Consume(uri);
                 }
                 else
                 {
@@ -1672,7 +1682,10 @@ void OGRLIBKMLDataSource::ParseDocumentOptions(KmlPtr poKml,
                 if (pszArobase != nullptr &&
                     strchr(pszArobase + 1, '.') != nullptr)
                 {
-                    author->set_email(pszAuthorEmail);
+                    AtomEmailPtr email = kmldom::AtomEmail::Make();
+                    email->Consume(
+                        kmldom::Field::Create(kmldom::Type_value, pszAuthorEmail));
+                    author->Consume(email);
                 }
                 else
                 {
@@ -1680,15 +1693,17 @@ void OGRLIBKMLDataSource::ParseDocumentOptions(KmlPtr poKml,
                              "Invalid email for AUTHOR_EMAIL");
                 }
             }
-            poKmlDocument->set_atomauthor(author);
+            poKmlDocument->Consume(author);
         }
 
         if (pszLink != nullptr)
         {
-            kmldom::AtomLinkPtr link = m_poKmlFactory->CreateAtomLink();
-            link->set_href(pszLink);
-            link->set_rel("related");
-            poKmlDocument->set_atomlink(link);
+            kmldom::AtomLinkPtr link = kmldom::AtomLink::Make();
+            kmldom::HrefPtr href = kmldom::Href::Make();
+            href->Consume(kmldom::Field::Create(kmldom::Type_value, pszLink));
+            link->Consume(href);
+            link->Consume(kmldom::Field::Create(kmldom::Type_atomRel, "related"));
+            poKmlDocument->Consume(link);
         }
 
         const char *pszPhoneNumber =
@@ -1697,11 +1712,15 @@ void OGRLIBKMLDataSource::ParseDocumentOptions(KmlPtr poKml,
         {
             if (IsValidPhoneNumber(pszPhoneNumber))
             {
+                kmldom::PhoneNumberPtr phoneNumber =
+                    kmldom::PhoneNumber::Make();
                 if (!STARTS_WITH(pszPhoneNumber, "tel:"))
-                    poKmlDocument->set_phonenumber(
-                        CPLSPrintf("tel:%s", pszPhoneNumber));
-                else
-                    poKmlDocument->set_phonenumber(pszPhoneNumber);
+                    phoneNumber->Consume(kmldom::Field::Create(
+                        kmldom::Type_value,
+                        CPLSPrintf("tel:%s", pszPhoneNumber)));
+                else phoneNumber->Consume(kmldom::Field::Create(
+                        kmldom::Type_value, pszPhoneNumber));
+                poKmlDocument->Consume(phoneNumber);
             }
             else
             {
@@ -1715,7 +1734,7 @@ void OGRLIBKMLDataSource::ParseDocumentOptions(KmlPtr poKml,
             CSLFetchNameValueDef(m_papszOptions, "LISTSTYLE_TYPE", "");
         CPLString osListStyleIconHref =
             CSLFetchNameValueDef(m_papszOptions, "LISTSTYLE_ICON_HREF", "");
-        createkmlliststyle(m_poKmlFactory, pszDocumentId, poKmlDocument,
+        createkmlliststyle(pszDocumentId, poKmlDocument,
                            poKmlDocument, osListStyleType, osListStyleIconHref);
     }
 
@@ -1723,12 +1742,11 @@ void OGRLIBKMLDataSource::ParseDocumentOptions(KmlPtr poKml,
     {
         if (m_poKmlUpdate)
         {
-            NetworkLinkControlPtr nlc =
-                m_poKmlFactory->CreateNetworkLinkControl();
-            poKml->set_networklinkcontrol(nlc);
-            if (m_poKmlUpdate->get_updateoperation_array_size() != 0)
+            NetworkLinkControlPtr nlc = kmldom::NetworkLinkControl::Make();
+            poKml->Consume(nlc);
+            if (m_poKmlUpdate->get_Operation_array_size() != 0)
             {
-                nlc->set_update(m_poKmlUpdate);
+                nlc->Consume(m_poKmlUpdate);
             }
         }
 
@@ -1756,48 +1774,71 @@ void OGRLIBKMLDataSource::ParseDocumentOptions(KmlPtr poKml,
             pszNLCExpires != nullptr)
         {
             NetworkLinkControlPtr nlc = nullptr;
-            if (poKml->has_networklinkcontrol())
+            if (poKml->has_NetworkLinkControl())
             {
-                nlc = poKml->get_networklinkcontrol();
+                nlc = poKml->get_NetworkLinkControl();
             }
             else
             {
-                nlc = m_poKmlFactory->CreateNetworkLinkControl();
-                poKml->set_networklinkcontrol(nlc);
+                nlc = kmldom::NetworkLinkControl::Make();
+                poKml->Consume(nlc);
             }
             if (pszNLCMinRefreshPeriod != nullptr)
             {
                 const double dfVal = CPLAtof(pszNLCMinRefreshPeriod);
                 if (dfVal >= 0)
-                    nlc->set_minrefreshperiod(dfVal);
+                {
+                    kmldom::MinRefreshPeriodPtr minrefreshperiod =
+                        kmldom::MinRefreshPeriod::Make();
+                    minrefreshperiod->Consume(kmldom::Field::Create(
+                        kmldom::Type_value, pszNLCMinRefreshPeriod));
+                    nlc->Consume(minrefreshperiod);
+                }
             }
             if (pszNLCMaxSessionLength != nullptr)
             {
-                const double dfVal = CPLAtof(pszNLCMaxSessionLength);
-                nlc->set_maxsessionlength(dfVal);
+                kmldom::MaxSessionLengthPtr maxsessionlength =
+                    kmldom::MaxSessionLength::Make();
+                maxsessionlength->Consume(kmldom::Field::Create(
+                    kmldom::Type_value, pszNLCMaxSessionLength));
+                nlc->Consume(maxsessionlength);
             }
             if (pszNLCCookie != nullptr)
             {
-                nlc->set_cookie(pszNLCCookie);
+            kmldom::CookiePtr cookie = kmldom::Cookie::Make();
+                cookie->Consume(
+                    kmldom::Field::Create(kmldom::Type_value, pszNLCCookie));
+                nlc->Consume(cookie);
             }
             if (pszNLCMessage != nullptr)
             {
-                nlc->set_message(pszNLCMessage);
+                kmldom::MessagePtr message = kmldom::Message::Make();
+                message->Consume(
+                    kmldom::Field::Create(kmldom::Type_value, pszNLCMessage));
+                nlc->Consume(message);
             }
             if (pszNLCLinkName != nullptr)
             {
-                nlc->set_linkname(pszNLCLinkName);
+                kmldom::LinkNamePtr linkname = kmldom::LinkName::Make();
+                linkname->Consume(
+                    kmldom::Field::Create(kmldom::Type_value, pszNLCLinkName));
+                nlc->Consume(linkname);
             }
             if (pszNLCLinkDescription != nullptr)
             {
-                nlc->set_linkdescription(pszNLCLinkDescription);
+                kmldom::LinkDescriptionPtr linkdescription =
+                    kmldom::LinkDescription::Make();
+                linkdescription->Consume(kmldom::Field::Create(
+                    kmldom::Type_value, pszNLCLinkDescription));
+                nlc->Consume(linkdescription);
             }
             if (pszNLCLinkSnippet != nullptr)
             {
-                LinkSnippetPtr linksnippet =
-                    m_poKmlFactory->CreateLinkSnippet();
-                linksnippet->set_text(pszNLCLinkSnippet);
-                nlc->set_linksnippet(std::move(linksnippet));
+                kmldom::LinkSnippetPtr linksnippet =
+                    kmldom::LinkSnippet::Make();
+                linksnippet->Consume(kmldom::Field::Create(
+                    kmldom::Type_value, pszNLCLinkSnippet));
+                nlc->Consume(linksnippet);
             }
             if (pszNLCExpires != nullptr)
             {
@@ -1805,7 +1846,10 @@ void OGRLIBKMLDataSource::ParseDocumentOptions(KmlPtr poKml,
                 if (OGRParseXMLDateTime(pszNLCExpires, &sField))
                 {
                     char *pszXMLDate = OGRGetXMLDateTime(&sField);
-                    nlc->set_expires(pszXMLDate);
+                    kmldom::ExpiresPtr expires = kmldom::Expires::Make();
+                    expires->Consume(
+                        kmldom::Field::Create(kmldom::Type_value, pszXMLDate));
+                    nlc->Consume(expires);
                     CPLFree(pszXMLDate);
                 }
             }
@@ -1826,11 +1870,11 @@ void OGRLIBKMLDataSource::ParseDocumentOptions(KmlPtr poKml,
 int OGRLIBKMLDataSource::CreateKml(const char * /* pszFilename */,
                                    CSLConstList papszOptions)
 {
-    m_poKmlDSKml = OGRLIBKMLCreateOGCKml22(m_poKmlFactory, papszOptions);
+    m_poKmlDSKml = OGRLIBKMLCreateOGCKml22(papszOptions);
     if (osUpdateTargetHref.empty())
     {
-        DocumentPtr poKmlDocument = m_poKmlFactory->CreateDocument();
-        m_poKmlDSKml->set_feature(poKmlDocument);
+        DocumentPtr poKmlDocument = kmldom::Document::Make();
+        m_poKmlDSKml->Consume(poKmlDocument);
         m_poKmlDSContainer = poKmlDocument;
     }
 
@@ -1861,7 +1905,7 @@ int OGRLIBKMLDataSource::CreateKmz(const char * /* pszFilename */,
 
         if (CPLTestBool(pszUseDocKml))
         {
-            m_poKmlDocKml = m_poKmlFactory->CreateDocument();
+            m_poKmlDocKml = kmldom::Document::Make();
         }
     }
 
@@ -1905,7 +1949,7 @@ int OGRLIBKMLDataSource::CreateDir(const char *pszFilename,
 
         if (CPLTestBool(pszUseDocKml))
         {
-            m_poKmlDocKml = m_poKmlFactory->CreateDocument();
+            m_poKmlDocKml = kmldom::Document::Make();
         }
     }
 
@@ -1940,8 +1984,11 @@ int OGRLIBKMLDataSource::Create(const char *pszFilename,
         CSLFetchNameValueDef(papszOptions, "UPDATE_TARGETHREF", "");
     if (!osUpdateTargetHref.empty())
     {
-        m_poKmlUpdate = m_poKmlFactory->CreateUpdate();
-        m_poKmlUpdate->set_targethref(osUpdateTargetHref.c_str());
+        m_poKmlUpdate = kmldom::Update::Make();
+        kmldom::TargetHrefPtr poKmlTargetHref = kmldom::TargetHref::Make();
+        poKmlTargetHref->Consume(
+            kmldom::Field::Create(kmldom::Type_value, osUpdateTargetHref));
+        m_poKmlUpdate->Consume(poKmlTargetHref);
     }
 
     m_papszOptions = CSLDuplicate(papszOptions);
@@ -2008,19 +2055,38 @@ OGRErr OGRLIBKMLDataSource::DeleteLayerKml(int iLayer)
 {
     OGRLIBKMLLayer *poOgrLayer = (OGRLIBKMLLayer *)papoLayers[iLayer];
 
-    /***** loop over the features *****/
-
-    const size_t nKmlFeatures = m_poKmlDSContainer->get_feature_array_size();
-
-    for (size_t iKmlFeature = 0; iKmlFeature < nKmlFeatures; iKmlFeature++)
+    if (m_poKmlDSContainer->Type() != kmldom::Type_Document)
     {
-        FeaturePtr poKmlFeat =
-            m_poKmlDSContainer->get_feature_array_at(iKmlFeature);
+        kmldom::DocumentPtr poKmlDoc =
+            std::static_pointer_cast<kmldom::Document>(m_poKmlDSContainer);
+        const size_t nKmlFeatures =
+            poKmlDoc->get_Feature_array_size();
 
-        if (poKmlFeat == poOgrLayer->GetKmlLayer())
+        for (size_t iKmlFeature = 0; iKmlFeature < nKmlFeatures; iKmlFeature++)
         {
-            m_poKmlDSContainer->DeleteFeatureAt(iKmlFeature);
-            break;
+            elementPtr poKmlFeat =
+                poKmlDoc->get_Feature_array_at(iKmlFeature);
+
+            if (poKmlFeat == poOgrLayer->GetKmlLayer())
+            {
+                poKmlDoc->delete_Feature_array_at(iKmlFeature);
+                break;
+            }
+        }
+    }
+    else if (m_poKmlDSContainer->Type() == kmldom::Type_Folder)
+    {
+        kmldom::FolderPtr poKmlDoc =
+            std::static_pointer_cast<kmldom::Folder>(m_poKmlDSContainer);
+        const size_t nKmlFeatures = poKmlDoc->get_Feature_array_size();
+        for (size_t iKmlFeature = 0; iKmlFeature < nKmlFeatures; iKmlFeature++)
+        {
+            elementPtr poKmlFeat = poKmlDoc->get_Feature_array_at(iKmlFeature);
+            if (poKmlFeat == poOgrLayer->GetKmlLayer())
+            {
+                poKmlDoc->delete_Feature_array_at(iKmlFeature);
+                break;
+            }
         }
     }
 
@@ -2045,35 +2111,88 @@ OGRErr OGRLIBKMLDataSource::DeleteLayerKmz(int iLayer)
     if (CPLTestBool(pszUseDocKml) && m_poKmlDocKml)
     {
         /***** loop over the features *****/
-        const size_t nKmlFeatures = m_poKmlDocKml->get_feature_array_size();
-
-        for (size_t iKmlFeature = 0; iKmlFeature < nKmlFeatures; iKmlFeature++)
+        if (m_poKmlDocKml->Type() != kmldom::Type_Document)
         {
-            FeaturePtr poKmlFeat =
-                m_poKmlDocKml->get_feature_array_at(iKmlFeature);
+            DocumentPtr document =
+                std::static_pointer_cast<kmldom::Document>(m_poKmlDocKml);
 
-            if (poKmlFeat->IsA(kmldom::Type_NetworkLink))
+            const size_t nKmlFeatures = document->get_Feature_array_size();
+
+            for (size_t iKmlFeature = 0; iKmlFeature < nKmlFeatures; iKmlFeature++)
             {
-                NetworkLinkPtr poKmlNetworkLink = AsNetworkLink(poKmlFeat);
+                elementPtr poKmlFeat =
+                    document->get_Feature_array_at(iKmlFeature);
 
-                /***** does it have a link? *****/
-                if (poKmlNetworkLink->has_link())
+                if (poKmlFeat->Type() == kmldom::Type_NetworkLink)
                 {
-                    LinkPtr poKmlLink = poKmlNetworkLink->get_link();
+                    NetworkLinkPtr poKmlNetworkLink = std::static_pointer_cast<kmldom::NetworkLink>(poKmlFeat);
 
-                    /***** does the link have a href? *****/
-                    if (poKmlLink->has_href())
+                    /***** does it have a link? *****/
+                    if (poKmlNetworkLink->has_Link())
                     {
-                        const kmlengine::Href oKmlHref(poKmlLink->get_href());
+                        LinkPtr poKmlLink = poKmlNetworkLink->get_Link();
 
-                        /***** is the link relative? *****/
-                        if (oKmlHref.IsRelativePath())
+                        /***** does the link have a href? *****/
+                        if (poKmlLink->has_Href())
                         {
-                            if (EQUAL(oKmlHref.get_path().c_str(),
-                                      poOgrLayer->GetFileName()))
+                            const HrefPtr oKmlHref(poKmlLink->get_Href());
+
+                            /***** is the link relative? *****/
+                            if (oKmlHref->get_value().find("://") == std::string::npos &&
+                                    !oKmlHref->get_value().empty() && oKmlHref->get_value()[0] != '/')
                             {
-                                m_poKmlDocKml->DeleteFeatureAt(iKmlFeature);
-                                break;
+                                if (EQUAL(oKmlHref->get_value().c_str(),
+                                          poOgrLayer->GetFileName()))
+                                {
+                                    document->delete_Feature_array_at(iKmlFeature);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        else if (m_poKmlDocKml->Type() != kmldom::Type_Folder)
+        {
+            FolderPtr folder =
+                std::static_pointer_cast<kmldom::Folder>(m_poKmlDocKml);
+
+            const size_t nKmlFeatures = folder->get_Feature_array_size();
+
+            for (size_t iKmlFeature = 0; iKmlFeature < nKmlFeatures;
+                 iKmlFeature++)
+            {
+                elementPtr poKmlFeat =
+                    folder->get_Feature_array_at(iKmlFeature);
+
+                if (poKmlFeat->Type() == kmldom::Type_NetworkLink)
+                {
+                    NetworkLinkPtr poKmlNetworkLink = std::static_pointer_cast<kmldom::NetworkLink>(poKmlFeat);
+
+                    /***** does it have a link? *****/
+                    if (poKmlNetworkLink->has_Link())
+                    {
+                        LinkPtr poKmlLink = poKmlNetworkLink->get_Link();
+
+                        /***** does the link have a href? *****/
+                        if (poKmlLink->has_Href())
+                        {
+                            const HrefPtr oKmlHref(poKmlLink->get_Href());
+
+                            /***** is the link relative? *****/
+                            if (oKmlHref->get_value().find("://") ==
+                                    std::string::npos &&
+                                !oKmlHref->get_value().empty() &&
+                                oKmlHref->get_value()[0] != '/')
+                            {
+                                if (EQUAL(oKmlHref->get_value().c_str(),
+                                          poOgrLayer->GetFileName()))
+                                {
+                                    folder->delete_Feature_array_at(
+                                        iKmlFeature);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -2132,7 +2251,8 @@ OGRErr OGRLIBKMLDataSource::DeleteLayer(int iLayer)
     m_oMapLayers.erase(CPLString(papoLayers[iLayer]->GetName()).toupper());
     delete papoLayers[iLayer];
     memmove(papoLayers + iLayer, papoLayers + iLayer + 1,
-            sizeof(void *) * (nLayers - iLayer - 1));
+            sizeof(void *) *
+                (nLayers - static_cast<unsigned long long>(iLayer) - 1));
     nLayers--;
     bUpdated = true;
 
@@ -2155,18 +2275,18 @@ OGRLIBKMLLayer *OGRLIBKMLDataSource::CreateLayerKml(
     const char *pszLayerName, const OGRSpatialReference *poSRS,
     OGRwkbGeometryType eGType, CSLConstList papszOptions)
 {
-    ContainerPtr poKmlLayerContainer = nullptr;
+    elementPtr poKmlLayerContainer = nullptr;
 
     if (m_poKmlDSContainer)
     {
         if (CPLFetchBool(papszOptions, "FOLDER", false))
-            poKmlLayerContainer = m_poKmlFactory->CreateFolder();
+            poKmlLayerContainer = kmldom::Folder::Make();
         else
-            poKmlLayerContainer = m_poKmlFactory->CreateDocument();
-        poKmlLayerContainer->set_id(
-            OGRLIBKMLGetSanitizedNCName(pszLayerName).c_str());
+            poKmlLayerContainer = kmldom::Document::Make();
+        poKmlLayerContainer->Consume(
+                    kmldom::Field::Create(kmldom::Type_id, pszLayerName));
 
-        m_poKmlDSContainer->add_feature(poKmlLayerContainer);
+        m_poKmlDSContainer->Consume(poKmlLayerContainer);
     }
 
     /***** create the layer *****/
@@ -2176,7 +2296,7 @@ OGRLIBKMLLayer *OGRLIBKMLDataSource::CreateLayerKml(
 
     /***** add the layer name as a <Name> *****/
     if (poKmlLayerContainer)
-        poKmlLayerContainer->set_name(pszLayerName);
+        poKmlLayerContainer->Consume(kmldom::Field::Create(kmldom::Type_name, pszLayerName));
     else if (CPLFetchBool(papszOptions, "FOLDER", false))
     {
         poOgrLayer->SetUpdateIsFolder(TRUE);
@@ -2211,30 +2331,30 @@ OGRLIBKMLLayer *OGRLIBKMLDataSource::CreateLayerKmz(
 
         if (CPLTestBool(pszUseDocKml) && m_poKmlDocKml)
         {
-            poKmlDocument = AsDocument(m_poKmlDocKml);
+            poKmlDocument = std::static_pointer_cast<kmldom::Document>(m_poKmlDocKml);
 
-            NetworkLinkPtr poKmlNetLink = m_poKmlFactory->CreateNetworkLink();
-            poKmlNetLink->set_name(
-                CSLFetchNameValueDef(papszOptions, "NAME", pszLayerName));
+            NetworkLinkPtr poKmlNetLink = kmldom::NetworkLink::Make();
+            poKmlNetLink->Consume(kmldom::Field::Create(kmldom::Type_name, CSLFetchNameValueDef(papszOptions, "NAME", pszLayerName)));
 
-            LinkPtr poKmlLink = m_poKmlFactory->CreateLink();
+            LinkPtr poKmlLink = kmldom::Link::Make();
 
             std::string oHref;
             if (IsKmz())
                 oHref.append("layers/");
             oHref.append(pszLayerName);
             oHref.append(".kml");
-            poKmlLink->set_href(oHref);
+            HrefPtr href = kmldom::Href::Make();
+            href->Consume(kmldom::Field::Create(kmldom::Type_value, oHref));
+            poKmlLink->Consume(href);
 
-            poKmlNetLink->set_link(poKmlLink);
-            poKmlDocument->add_feature(poKmlNetLink);
+            poKmlNetLink->Consume(poKmlLink);
+            poKmlDocument->Consume(poKmlNetLink);
         }
 
         /***** create the layer *****/
 
-        poKmlDocument = m_poKmlFactory->CreateDocument();
-        poKmlDocument->set_id(
-            OGRLIBKMLGetSanitizedNCName(pszLayerName).c_str());
+        poKmlDocument = kmldom::Document::Make();
+        poKmlDocument->Consume(kmldom::Field::Create(kmldom::Type_id, OGRLIBKMLGetSanitizedNCName(pszLayerName).c_str()));
     }
 
     OGRLIBKMLLayer *poOgrLayer =
@@ -2245,7 +2365,9 @@ OGRLIBKMLLayer *OGRLIBKMLDataSource::CreateLayerKmz(
     /***** add the layer name as a <Name> *****/
     if (!m_poKmlUpdate)
     {
-        poKmlDocument->set_name(pszLayerName);
+        NamePtr name;
+        name->Consume(kmldom::Field::Create(kmldom::Type_Name, pszLayerName));
+        poKmlDocument->Consume(name);
     }
 
     return poOgrLayer;
@@ -2466,19 +2588,18 @@ void OGRLIBKMLDataSource::SetStyleTable2Kml(OGRStyleTable *poStyleTable)
 
     /***** delete all the styles *****/
 
-    DocumentPtr poKmlDocument = AsDocument(m_poKmlDSContainer);
+    DocumentPtr poKmlDocument = std::static_pointer_cast<kmldom::Document>(m_poKmlDSContainer);
     int nKmlStyles =
-        static_cast<int>(poKmlDocument->get_styleselector_array_size());
+        static_cast<int>(poKmlDocument->get_StyleSelector_array_size());
 
     for (int iKmlStyle = nKmlStyles - 1; iKmlStyle >= 0; iKmlStyle--)
     {
-        poKmlDocument->DeleteStyleSelectorAt(iKmlStyle);
+        poKmlDocument->delete_StyleSelector_array_at(iKmlStyle);
     }
 
     /***** add the new style table to the document *****/
 
-    styletable2kml(poStyleTable, m_poKmlFactory, AsContainer(poKmlDocument),
-                   m_papszOptions);
+    styletable2kml(poStyleTable, poKmlDocument, m_papszOptions);
 }
 
 /******************************************************************************
@@ -2496,10 +2617,10 @@ void OGRLIBKMLDataSource::SetStyleTable2Kmz(OGRStyleTable *poStyleTable)
     {
         /***** replace the style document with a new one *****/
 
-        m_poKmlStyleKml = m_poKmlFactory->CreateDocument();
-        m_poKmlStyleKml->set_id("styleId");
+        m_poKmlStyleKml = kmldom::Document::Make();
+        m_poKmlStyleKml->Consume(kmldom::Field::Create(kmldom::Type_id, "styleId"));
 
-        styletable2kml(poStyleTable, m_poKmlFactory, m_poKmlStyleKml);
+        styletable2kml(poStyleTable, m_poKmlStyleKml);
     }
 }
 

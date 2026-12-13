@@ -19,9 +19,8 @@
  Function to output a ogr feature to a kml placemark.
 ******************************************************************************/
 
-kmldom::FeaturePtr feat2kml(OGRLIBKMLDataSource *poOgrDS,
+kmldom::elementPtr feat2kml(OGRLIBKMLDataSource *poOgrDS,
                             OGRLIBKMLLayer *poKOgrLayer, OGRFeature *poOgrFeat,
-                            kmldom::KmlFactory *poKmlFactory,
                             int bUseSimpleField);
 
 /******************************************************************************

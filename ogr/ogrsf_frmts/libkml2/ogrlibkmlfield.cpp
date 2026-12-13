@@ -23,14 +23,16 @@
 
 using kmldom::CameraPtr;
 using kmldom::DataPtr;
+using kmldom::elementPtr;
 using kmldom::ExtendedDataPtr;
-using kmldom::FeaturePtr;
-using kmldom::GeometryPtr;
+using kmldom::ExtrudePtr;
+using kmldom::featurePtr;
 using kmldom::GroundOverlayPtr;
 using kmldom::GxMultiTrackPtr;
+using kmldom::GxTimeSpanPtr;
+using kmldom::GxTimeStampPtr;
 using kmldom::GxTrackPtr;
 using kmldom::IconPtr;
-using kmldom::KmlFactory;
 using kmldom::LineStringPtr;
 using kmldom::MultiGeometryPtr;
 using kmldom::PlacemarkPtr;
@@ -41,34 +43,34 @@ using kmldom::SchemaPtr;
 using kmldom::SimpleDataPtr;
 using kmldom::SimpleFieldPtr;
 using kmldom::SnippetPtr;
-using kmldom::TimePrimitivePtr;
+using kmldom::TessellatePtr;
 using kmldom::TimeSpanPtr;
 using kmldom::TimeStampPtr;
 
-static void ogr2altitudemode_rec(const GeometryPtr &poKmlGeometry,
+static void ogr2altitudemode_rec(const elementPtr poKmlGeometry,
                                  int iAltitudeMode, int isGX)
 {
+    elementPtr altitudeMode = nullptr;
+
+    if (!isGX)
+    {
+        altitudeMode = kmldom::AltitudeMode::Make();
+        altitudeMode->Consume(
+            kmldom::AltitudeMode::CreateEnumField(iAltitudeMode));
+    }
+    else
+    {
+        altitudeMode = kmldom::GxAltitudeMode::Make();
+        altitudeMode->Consume(kmldom::GxAltitudeMode::CreateEnumField(iAltitudeMode));
+    }
+
     switch (poKmlGeometry->Type())
     {
         case kmldom::Type_Point:
-        {
-            PointPtr poKmlPoint = AsPoint(poKmlGeometry);
-
-            if (!isGX)
-                poKmlPoint->set_altitudemode(iAltitudeMode);
-            else
-                poKmlPoint->set_gx_altitudemode(iAltitudeMode);
-
-            break;
-        }
         case kmldom::Type_LineString:
+        case kmldom::Type_Polygon:
         {
-            LineStringPtr poKmlLineString = AsLineString(poKmlGeometry);
-
-            if (!isGX)
-                poKmlLineString->set_altitudemode(iAltitudeMode);
-            else
-                poKmlLineString->set_gx_altitudemode(iAltitudeMode);
+            poKmlGeometry->Consume(altitudeMode);
 
             break;
         }
@@ -76,28 +78,15 @@ static void ogr2altitudemode_rec(const GeometryPtr &poKmlGeometry,
         {
             break;
         }
-        case kmldom::Type_Polygon:
-        {
-            PolygonPtr poKmlPolygon = AsPolygon(poKmlGeometry);
-
-            if (!isGX)
-                poKmlPolygon->set_altitudemode(iAltitudeMode);
-            else
-                poKmlPolygon->set_gx_altitudemode(iAltitudeMode);
-
-            break;
-        }
         case kmldom::Type_MultiGeometry:
         {
             MultiGeometryPtr poKmlMultiGeometry =
-                AsMultiGeometry(poKmlGeometry);
+                std::static_pointer_cast<kmldom::MultiGeometry>(poKmlGeometry);
 
-            const size_t nGeom = poKmlMultiGeometry->get_geometry_array_size();
+            const size_t nGeom = poKmlMultiGeometry->get_Geometry_array_size();
             for (size_t i = 0; i < nGeom; i++)
             {
-                ogr2altitudemode_rec(
-                    poKmlMultiGeometry->get_geometry_array_at(i), iAltitudeMode,
-                    isGX);
+                poKmlMultiGeometry->get_Geometry_array_at(i)->Consume(altitudeMode);
             }
 
             break;
@@ -109,42 +98,33 @@ static void ogr2altitudemode_rec(const GeometryPtr &poKmlGeometry,
     }
 }
 
-static void ogr2extrude_rec(bool bExtrude, const GeometryPtr &poKmlGeometry)
+static void ogr2extrude_rec(bool bExtrude, const elementPtr poKmlGeometry)
 {
+    kmldom::ExtrudePtr extrude = kmldom::Extrude::Make();
+    extrude->Consume(kmldom::Extrude::CreateEnumField(bExtrude));
+
     switch (poKmlGeometry->Type())
     {
         case kmldom::Type_Point:
-        {
-            PointPtr const poKmlPoint = AsPoint(poKmlGeometry);
-            poKmlPoint->set_extrude(bExtrude);
-            break;
-        }
         case kmldom::Type_LineString:
+        case kmldom::Type_Polygon:
         {
-            LineStringPtr const poKmlLineString = AsLineString(poKmlGeometry);
-            poKmlLineString->set_extrude(bExtrude);
+            poKmlGeometry->Consume(extrude);
             break;
         }
         case kmldom::Type_LinearRing:
         {
             break;
         }
-        case kmldom::Type_Polygon:
-        {
-            PolygonPtr const poKmlPolygon = AsPolygon(poKmlGeometry);
-            poKmlPolygon->set_extrude(bExtrude);
-            break;
-        }
         case kmldom::Type_MultiGeometry:
         {
-            MultiGeometryPtr const poKmlMultiGeometry =
-                AsMultiGeometry(poKmlGeometry);
+            MultiGeometryPtr poKmlMultiGeometry =
+                std::static_pointer_cast<kmldom::MultiGeometry>(poKmlGeometry);
 
-            const size_t nGeom = poKmlMultiGeometry->get_geometry_array_size();
+            const size_t nGeom = poKmlMultiGeometry->get_Geometry_array_size();
             for (size_t i = 0; i < nGeom; i++)
             {
-                ogr2extrude_rec(bExtrude,
-                                poKmlMultiGeometry->get_geometry_array_at(i));
+                poKmlMultiGeometry->get_Geometry_array_at(i)->Consume(extrude);
             }
             break;
         }
@@ -156,8 +136,11 @@ static void ogr2extrude_rec(bool bExtrude, const GeometryPtr &poKmlGeometry)
 }
 
 static void ogr2tessellate_rec(bool bTessellate,
-                               const GeometryPtr &poKmlGeometry)
+                               const elementPtr poKmlGeometry)
 {
+    kmldom::TessellatePtr poKmlTessellate = kmldom::Tessellate::Make();
+    poKmlTessellate->Consume(kmldom::Tessellate::CreateEnumField(bTessellate));
+
     switch (poKmlGeometry->Type())
     {
         case kmldom::Type_Point:
@@ -165,32 +148,21 @@ static void ogr2tessellate_rec(bool bTessellate,
             break;
         }
         case kmldom::Type_LineString:
-        {
-            LineStringPtr const poKmlLineString = AsLineString(poKmlGeometry);
-            poKmlLineString->set_tessellate(bTessellate);
-            break;
-        }
         case kmldom::Type_LinearRing:
-        {
-            break;
-        }
         case kmldom::Type_Polygon:
         {
-            PolygonPtr const poKmlPolygon = AsPolygon(poKmlGeometry);
-
-            poKmlPolygon->set_tessellate(bTessellate);
+            poKmlGeometry->Consume(poKmlTessellate);
             break;
         }
         case kmldom::Type_MultiGeometry:
         {
             MultiGeometryPtr const poKmlMultiGeometry =
-                AsMultiGeometry(poKmlGeometry);
+                std::static_pointer_cast<kmldom::MultiGeometry>(poKmlGeometry);
 
-            const size_t nGeom = poKmlMultiGeometry->get_geometry_array_size();
+            const size_t nGeom = poKmlMultiGeometry->get_Geometry_array_size();
             for (size_t i = 0; i < nGeom; i++)
             {
-                ogr2tessellate_rec(
-                    bTessellate, poKmlMultiGeometry->get_geometry_array_at(i));
+                poKmlMultiGeometry->get_Geometry_array_at(i)->Consume(poKmlTessellate);
             }
 
             break;
@@ -235,6 +207,8 @@ static char *OGRLIBKMLSanitizeUTF8String(const char *pszString)
     return CPLStrdup(pszString);
 }
 
+/************************************************************************/
+/*                    OGRLIBKMLSaniti
 /******************************************************************************
  Function to output ogr fields in kml.
 
@@ -257,14 +231,14 @@ static char *OGRLIBKMLSanitizeUTF8String(const char *pszString)
 ******************************************************************************/
 
 void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
-               KmlFactory *poKmlFactory, FeaturePtr poKmlFeature,
-               int bUseSimpleFieldIn, const fieldconfig &oFC)
+               kmldom::elementPtr poKmlFeature, int bUseSimpleFieldIn,
+               const fieldconfig &oFC)
 {
     const bool bUseSimpleField = CPL_TO_BOOL(bUseSimpleFieldIn);
     SchemaDataPtr poKmlSchemaData = nullptr;
     if (bUseSimpleField)
     {
-        poKmlSchemaData = poKmlFactory->CreateSchemaData();
+        poKmlSchemaData = kmldom::SchemaData::Make();
         SchemaPtr poKmlSchema = poOgrLayer->GetKmlSchema();
 
         /***** set the url to the schema *****/
@@ -274,7 +248,8 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
             std::string oKmlSchemaURL = "#";
             oKmlSchemaURL.append(oKmlSchemaID);
 
-            poKmlSchemaData->set_schemaurl(oKmlSchemaURL);
+            poKmlSchemaData->Consume(kmldom::Field::Create(kmldom::Type_schemaUrl,
+                oKmlSchemaURL));
         }
     }
 
@@ -283,7 +258,7 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
     const int nFields = poOgrFeat->GetFieldCount();
     int iSkip1 = -1;
     int iSkip2 = -1;
-    int iAltitudeMode = kmldom::ALTITUDEMODE_CLAMPTOGROUND;
+    int iAltitudeMode = kmldom::kmlALTITUDEMODE_CLAMPTOGROUND;
     int isGX = false;
 
     ExtendedDataPtr poKmlExtendedData = nullptr;
@@ -322,21 +297,25 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
                 /***** id *****/
                 if (EQUAL(name, oFC.idfield))
                 {
-                    poKmlFeature->set_id(pszUTF8String);
+                    poKmlFeature->Consume(kmldom::Field::Create(kmldom::Type_id, pszUTF8String));
                     CPLFree(pszUTF8String);
                     continue;
                 }
                 /***** name *****/
                 if (EQUAL(name, oFC.namefield))
                 {
-                    poKmlFeature->set_name(pszUTF8String);
+                    poKmlFeature->Consume(kmldom::Field::Create(kmldom::Type_name, pszUTF8String));
                     CPLFree(pszUTF8String);
                     continue;
                 }
                 /***** description *****/
                 else if (EQUAL(name, oFC.descfield))
                 {
-                    poKmlFeature->set_description(pszUTF8String);
+                    kmldom::DescriptionPtr poKmlDescription =
+                        kmldom::Description::Make();
+                    poKmlDescription->Consume(kmldom::Field::Create(
+                        kmldom::Type_value, pszUTF8String));
+                    poKmlFeature->Consume(poKmlDescription);
                     CPLFree(pszUTF8String);
                     continue;
                 }
@@ -348,17 +327,37 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
                     iAltitudeMode =
                         kmlAltitudeModeFromString(pszAltitudeMode, isGX);
 
-                    if (poKmlFeature->IsA(kmldom::Type_Placemark))
+                    if (poKmlFeature->Type() == kmldom::Type_Placemark)
                     {
                         PlacemarkPtr const poKmlPlacemark =
-                            AsPlacemark(poKmlFeature);
-                        if (poKmlPlacemark->has_geometry())
+                            std::static_pointer_cast<kmldom::Placemark>(poKmlFeature);
+                        if (poKmlPlacemark->has_LinearRing())
                         {
-                            GeometryPtr poKmlGeometry =
-                                poKmlPlacemark->get_geometry();
-
-                            ogr2altitudemode_rec(poKmlGeometry, iAltitudeMode,
+                            ogr2altitudemode_rec(
+                                poKmlPlacemark->get_LinearRing(), iAltitudeMode,
                                                  isGX);
+                        }
+                        else if (poKmlPlacemark->has_LineString())
+                        {
+                            ogr2altitudemode_rec(
+                                poKmlPlacemark->get_LineString(), iAltitudeMode,
+                                isGX);
+                        }
+                        else if (poKmlPlacemark->has_MultiGeometry())
+                        {
+                            ogr2altitudemode_rec(
+                                poKmlPlacemark->get_MultiGeometry(),
+                                iAltitudeMode, isGX);
+                        }
+                        else if (poKmlPlacemark->has_Point())
+                        {
+                            ogr2altitudemode_rec(poKmlPlacemark->get_Point(),
+                                                 iAltitudeMode, isGX);
+                        }
+                        else if (poKmlPlacemark->has_Polygon())
+                        {
+                            ogr2altitudemode_rec(poKmlPlacemark->get_Polygon(),
+                                                 iAltitudeMode, isGX);
                         }
                     }
 
@@ -369,10 +368,12 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
                 /***** timestamp *****/
                 else if (EQUAL(name, oFC.tsfield))
                 {
-                    TimeStampPtr poKmlTimeStamp =
-                        poKmlFactory->CreateTimeStamp();
-                    poKmlTimeStamp->set_when(pszUTF8String);
-                    poKmlFeature->set_timeprimitive(poKmlTimeStamp);
+                    TimeStampPtr poKmlTimeStamp = kmldom::TimeStamp::Make();
+                    kmldom::WhenPtr When = kmldom::When::Make();
+                    When->Consume(kmldom::Field::Create(kmldom::Type_value,
+                                                        pszUTF8String));
+                    poKmlTimeStamp->Consume(When);
+                    poKmlFeature->Consume(poKmlTimeStamp);
 
                     CPLFree(pszUTF8String);
 
@@ -383,11 +384,14 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
                 {
                     if (!poKmlTimeSpan)
                     {
-                        poKmlTimeSpan = poKmlFactory->CreateTimeSpan();
-                        poKmlFeature->set_timeprimitive(poKmlTimeSpan);
+                        poKmlTimeSpan = kmldom::TimeSpan::Make();
                     }
 
-                    poKmlTimeSpan->set_begin(pszUTF8String);
+                    kmldom::BeginPtr poKmlBegin = kmldom::Begin::Make();
+                    poKmlBegin->Consume(kmldom::Field::Create(
+                        kmldom::Type_value, pszUTF8String));
+                    poKmlTimeSpan->Consume(poKmlBegin); 
+                    poKmlFeature->Consume(poKmlTimeSpan);
 
                     CPLFree(pszUTF8String);
 
@@ -398,11 +402,13 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
                 {
                     if (!poKmlTimeSpan)
                     {
-                        poKmlTimeSpan = poKmlFactory->CreateTimeSpan();
-                        poKmlFeature->set_timeprimitive(poKmlTimeSpan);
+                        poKmlTimeSpan = kmldom::TimeSpan::Make();
                     }
 
-                    poKmlTimeSpan->set_end(pszUTF8String);
+                    kmldom::EndPtr poKmlEnd = kmldom::End::Make();
+                    poKmlEnd->Consume(kmldom::Field::Create(
+                        kmldom::Type_value, pszUTF8String));
+                    poKmlTimeSpan->Consume(poKmlEnd); 
 
                     CPLFree(pszUTF8String);
 
@@ -411,9 +417,12 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
                 /***** snippet *****/
                 else if (EQUAL(name, oFC.snippetfield))
                 {
-                    SnippetPtr snippet = poKmlFactory->CreateSnippet();
-                    snippet->set_text(pszUTF8String);
-                    poKmlFeature->set_snippet(snippet);
+                    SnippetPtr snippet = kmldom::Snippet::Make();
+                    kmldom::TextPtr pszText = kmldom::Text::Make();
+                    pszText->Consume(kmldom::Field::Create(kmldom::Type_value,
+                                                           pszUTF8String));
+                    snippet->Consume(pszText);
+                    poKmlFeature->Consume(snippet);
 
                     CPLFree(pszUTF8String);
 
@@ -439,17 +448,21 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
 
                 /***** other *****/
 
+                kmldom::FieldPtr fName = kmldom::Field::Create(kmldom::Type_name, name);
+                kmldom::FieldPtr fValue =
+                    kmldom::Field::Create(kmldom::Type_value, pszUTF8String);
+
                 if (bUseSimpleField)
                 {
-                    poKmlSimpleData = poKmlFactory->CreateSimpleData();
-                    poKmlSimpleData->set_name(name);
-                    poKmlSimpleData->set_text(pszUTF8String);
+                    poKmlSimpleData = kmldom::SimpleData::Make();
+                    poKmlSimpleData->Consume(fName);
+                    poKmlSimpleData->Consume(fValue);
                 }
                 else
                 {
-                    poKmlData = poKmlFactory->CreateData();
-                    poKmlData->set_name(name);
-                    poKmlData->set_value(pszUTF8String);
+                    poKmlData = kmldom::Data::Make();
+                    poKmlData->Consume(fName);
+                    poKmlData->Consume(fValue);
                 }
 
                 CPLFree(pszUTF8String);
@@ -547,10 +560,12 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
                 {
                     char *const timebuf = OGRGetXMLDateTime(&sFieldDT);
 
-                    TimeStampPtr poKmlTimeStamp =
-                        poKmlFactory->CreateTimeStamp();
-                    poKmlTimeStamp->set_when(timebuf);
-                    poKmlFeature->set_timeprimitive(poKmlTimeStamp);
+                    TimeStampPtr poKmlTimeStamp = kmldom::TimeStamp::Make();
+                    kmldom::WhenPtr When = kmldom::When::Make();
+                    When->Consume(
+                        kmldom::Field::Create(kmldom::Type_value, timebuf));
+                    poKmlTimeStamp->Consume(When);
+                    poKmlFeature->Consume(poKmlTimeStamp);
                     CPLFree(timebuf);
 
                     continue;
@@ -563,11 +578,14 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
 
                     if (!poKmlTimeSpan)
                     {
-                        poKmlTimeSpan = poKmlFactory->CreateTimeSpan();
-                        poKmlFeature->set_timeprimitive(poKmlTimeSpan);
+                        poKmlTimeSpan = kmldom::TimeSpan::Make();
                     }
 
-                    poKmlTimeSpan->set_begin(timebuf);
+                    kmldom::BeginPtr poKmlBegin = kmldom::Begin::Make();
+                    poKmlBegin->Consume(
+                        kmldom::Field::Create(kmldom::Type_value, timebuf));
+                    poKmlTimeSpan->Consume(poKmlBegin);
+                    poKmlFeature->Consume(poKmlTimeSpan);
                     CPLFree(timebuf);
 
                     continue;
@@ -580,11 +598,14 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
 
                     if (!poKmlTimeSpan)
                     {
-                        poKmlTimeSpan = poKmlFactory->CreateTimeSpan();
-                        poKmlFeature->set_timeprimitive(poKmlTimeSpan);
+                        poKmlTimeSpan = kmldom::TimeSpan::Make();
                     }
 
-                    poKmlTimeSpan->set_end(timebuf);
+                    kmldom::EndPtr poKmlEnd = kmldom::End::Make();
+                    poKmlEnd->Consume(
+                        kmldom::Field::Create(kmldom::Type_value, timebuf));
+                    poKmlTimeSpan->Consume(poKmlEnd);
+                    poKmlFeature->Consume(poKmlTimeSpan);
                     CPLFree(timebuf);
 
                     continue;
@@ -595,17 +616,25 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
                     type == OFTDateTime
                         ? poOgrFeat->GetFieldAsISO8601DateTime(i, nullptr)
                         : poOgrFeat->GetFieldAsString(i);
+
+                kmldom::FieldPtr fName =
+                    kmldom::Field::Create(kmldom::Type_name, name);
+                kmldom::FieldPtr fValue =
+                    kmldom::Field::Create(kmldom::Type_value, pszVal);
+
                 if (bUseSimpleField)
                 {
-                    poKmlSimpleData = poKmlFactory->CreateSimpleData();
-                    poKmlSimpleData->set_name(name);
-                    poKmlSimpleData->set_text(pszVal);
+                    poKmlSimpleData = kmldom::SimpleData::Make();
+                    poKmlSimpleData->Consume(fName);
+                    poKmlSimpleData->Consume(fValue);
                 }
                 else
                 {
-                    poKmlData = poKmlFactory->CreateData();
-                    poKmlData->set_name(name);
-                    poKmlData->set_value(pszVal);
+                    poKmlData = kmldom::Data::Make();
+                    poKmlData->Consume(fName);
+                    kmldom::ValuePtr poKmlValue = kmldom::Value::Make();
+                    poKmlValue->Consume(fValue);
+                    poKmlData->Consume(poKmlValue);
                 }
 
                 break;
@@ -616,17 +645,22 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
                 /***** extrude *****/
                 if (EQUAL(name, oFC.extrudefield))
                 {
-                    if (poKmlFeature->IsA(kmldom::Type_Placemark))
+                    if (poKmlFeature->Type() == kmldom::Type_Placemark)
                     {
-                        PlacemarkPtr poKmlPlacemark = AsPlacemark(poKmlFeature);
-                        if (poKmlPlacemark->has_geometry() &&
+                        PlacemarkPtr poKmlPlacemark = std::static_pointer_cast<kmldom::Placemark>(poKmlFeature);
+                        if ((poKmlPlacemark->has_LinearRing() ||
+                                 poKmlPlacemark->has_LineString() ||
+                                 poKmlPlacemark->has_MultiGeometry() ||
+                                 poKmlPlacemark->has_Point() ||
+                                 poKmlPlacemark->has_Polygon()
+                            ) &&
                             -1 < poOgrFeat->GetFieldAsInteger(i))
                         {
                             const int iExtrude =
                                 poOgrFeat->GetFieldAsInteger(i);
                             if (iExtrude && !isGX &&
                                 iAltitudeMode ==
-                                    kmldom::ALTITUDEMODE_CLAMPTOGROUND &&
+                                    kmldom::kmlALTITUDEMODE_CLAMPTOGROUND &&
                                 CPLTestBool(CPLGetConfigOption(
                                     "LIBKML_STRICT_COMPLIANCE", "TRUE")))
                             {
@@ -637,8 +671,31 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
                             }
                             else
                             {
-                                GeometryPtr poKmlGeometry =
-                                    poKmlPlacemark->get_geometry();
+                                elementPtr poKmlGeometry = nullptr;
+                                if (poKmlPlacemark->has_LinearRing())
+                                {
+                                    poKmlGeometry =
+                                        poKmlPlacemark->get_LinearRing();
+                                }
+                                else if (poKmlPlacemark->has_LineString())
+                                {
+                                    poKmlGeometry =
+                                        poKmlPlacemark->get_LineString();
+                                }
+                                else if (poKmlPlacemark->has_MultiGeometry())
+                                {
+                                    poKmlGeometry =
+                                        poKmlPlacemark->get_MultiGeometry();
+                                }
+                                else if (poKmlPlacemark->has_Point()) {
+                                    poKmlGeometry = poKmlPlacemark->get_Point();
+                                }
+                                else if (poKmlPlacemark->has_Polygon())
+                                {
+                                    poKmlGeometry =
+                                        poKmlPlacemark->get_Polygon();
+                                }
+
                                 ogr2extrude_rec(CPL_TO_BOOL(iExtrude),
                                                 poKmlGeometry);
                             }
@@ -650,24 +707,29 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
                 /***** tessellate *****/
                 if (EQUAL(name, oFC.tessellatefield))
                 {
-                    if (poKmlFeature->IsA(kmldom::Type_Placemark))
+                    if (poKmlFeature->Type() ==kmldom::Type_Placemark)
                     {
-                        PlacemarkPtr poKmlPlacemark = AsPlacemark(poKmlFeature);
-                        if (poKmlPlacemark->has_geometry() &&
+                        PlacemarkPtr poKmlPlacemark = std::static_pointer_cast<kmldom::Placemark>(poKmlFeature);
+                        if ((poKmlPlacemark->has_LinearRing() ||
+                               poKmlPlacemark->has_LineString() ||
+                               poKmlPlacemark->has_MultiGeometry() ||
+                               poKmlPlacemark->has_Point() ||
+                               poKmlPlacemark->has_Polygon()
+                            ) &&
                             -1 < poOgrFeat->GetFieldAsInteger(i))
                         {
                             const int iTessellate =
                                 poOgrFeat->GetFieldAsInteger(i);
                             if (iTessellate &&
                                 !(!isGX &&
-                                  static_cast<kmldom::AltitudeModeEnum>(
+                                  static_cast<kmldom::kmlAltitudeMode>(
                                       iAltitudeMode) ==
-                                      kmldom::ALTITUDEMODE_CLAMPTOGROUND) &&
+                                      kmldom::kmlALTITUDEMODE_CLAMPTOGROUND) &&
                                 !(isGX &&
-                                  static_cast<kmldom::GxAltitudeModeEnum>(
+                                  static_cast<kmldom::gxAltitudeMode>(
                                       iAltitudeMode) ==
                                       kmldom::
-                                          GX_ALTITUDEMODE_CLAMPTOSEAFLOOR) &&
+                                          gxALTITUDEMODE_CLAMPTOSEAFLOOR) &&
                                 CPLTestBool(CPLGetConfigOption(
                                     "LIBKML_STRICT_COMPLIANCE", "TRUE")))
                             {
@@ -678,13 +740,37 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
                             }
                             else
                             {
-                                GeometryPtr poKmlGeometry =
-                                    poKmlPlacemark->get_geometry();
+                                elementPtr poKmlGeometry = nullptr;
+                                if (poKmlPlacemark->has_LinearRing())
+                                {
+                                    poKmlGeometry =
+                                        poKmlPlacemark->get_LinearRing();
+                                }
+                                else if (poKmlPlacemark->has_LineString())
+                                {
+                                    poKmlGeometry =
+                                        poKmlPlacemark->get_LineString();
+                                }
+                                else if (poKmlPlacemark->has_MultiGeometry())
+                                {
+                                    poKmlGeometry =
+                                        poKmlPlacemark->get_MultiGeometry();
+                                }
+                                else if (poKmlPlacemark->has_Point())
+                                {
+                                    poKmlGeometry = poKmlPlacemark->get_Point();
+                                }
+                                else if (poKmlPlacemark->has_Polygon())
+                                {
+                                    poKmlGeometry =
+                                        poKmlPlacemark->get_Polygon();
+                                }
+
                                 ogr2tessellate_rec(CPL_TO_BOOL(iTessellate),
                                                    poKmlGeometry);
                                 if (!isGX &&
                                     iAltitudeMode ==
-                                        kmldom::ALTITUDEMODE_CLAMPTOGROUND)
+                                        kmldom::kmlALTITUDEMODE_CLAMPTOGROUND)
                                     ogr2altitudemode_rec(poKmlGeometry,
                                                          iAltitudeMode, isGX);
                             }
@@ -698,8 +784,13 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
                 if (EQUAL(name, oFC.visibilityfield))
                 {
                     if (-1 < poOgrFeat->GetFieldAsInteger(i))
-                        poKmlFeature->set_visibility(
-                            CPL_TO_BOOL(poOgrFeat->GetFieldAsInteger(i)));
+                    {
+                        kmldom::VisibilityPtr visibility =
+                            kmldom::Visibility::Make();
+                        visibility->Consume(kmldom::Visibility::CreateEnumField(
+                            CPL_TO_BOOL(poOgrFeat->GetFieldAsInteger(i))));
+                        poKmlFeature->Consume(visibility);
+                    }
 
                     continue;
                 }
@@ -722,17 +813,24 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
                     poOgrFieldDef->GetSubType() == OFSTBoolean
                         ? (poOgrFeat->GetFieldAsInteger(i) ? "true" : "false")
                         : poOgrFeat->GetFieldAsString(i);
+
+                kmldom::FieldPtr fName =
+                    kmldom::Field::Create(kmldom::Type_name, name);
+
                 if (bUseSimpleField)
                 {
-                    poKmlSimpleData = poKmlFactory->CreateSimpleData();
-                    poKmlSimpleData->set_name(name);
-                    poKmlSimpleData->set_text(value);
+                    poKmlSimpleData = kmldom::SimpleData::Make();
+                    poKmlSimpleData->Consume(fName);
+                    poKmlSimpleData->Consume(kmldom::Field::Create(kmldom::Type_value, value));
                 }
                 else
                 {
-                    poKmlData = poKmlFactory->CreateData();
-                    poKmlData->set_name(name);
-                    poKmlData->set_value(value);
+                    poKmlData = kmldom::Data::Make();
+                    poKmlData->Consume(fName);
+                    kmldom::ValuePtr fValue = kmldom::Value::Make();
+                    fValue->Consume(
+                        kmldom::Field::Create(kmldom::Type_value, value));
+                    poKmlData->Consume(fValue);
                 }
 
                 break;
@@ -764,17 +862,24 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
 
                 char *pszStr = CPLStrdup(poOgrFeat->GetFieldAsString(i));
 
+                kmldom::FieldPtr fName =
+                    kmldom::Field::Create(kmldom::Type_name, pszStr);
+
                 if (bUseSimpleField)
                 {
-                    poKmlSimpleData = poKmlFactory->CreateSimpleData();
-                    poKmlSimpleData->set_name(name);
-                    poKmlSimpleData->set_text(pszStr);
+                    poKmlSimpleData = kmldom::SimpleData::Make();
+                    poKmlSimpleData->Consume(fName);
+                    poKmlSimpleData->Consume(
+                        kmldom::Field::Create(kmldom::Type_value, pszStr));
                 }
                 else
                 {
-                    poKmlData = poKmlFactory->CreateData();
-                    poKmlData->set_name(name);
-                    poKmlData->set_value(pszStr);
+                    poKmlData = kmldom::Data::Make();
+                    poKmlData->Consume(fName);
+                    kmldom::ValuePtr fValue = kmldom::Value::Make();
+                    fValue->Consume(
+                        kmldom::Field::Create(kmldom::Type_value, pszStr));
+                    poKmlData->Consume(fValue);
                 }
 
                 CPLFree(pszStr);
@@ -790,36 +895,42 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
             default:
 
                 /***** other *****/
+                kmldom::FieldPtr fName =
+                    kmldom::Field::Create(kmldom::Type_name, name);
 
                 if (bUseSimpleField)
                 {
-                    poKmlSimpleData = poKmlFactory->CreateSimpleData();
-                    poKmlSimpleData->set_name(name);
-                    poKmlSimpleData->set_text(poOgrFeat->GetFieldAsString(i));
+                    poKmlSimpleData = kmldom::SimpleData::Make();
+                    poKmlSimpleData->Consume(fName);
+                    poKmlSimpleData->Consume(kmldom::Field::Create(
+                        kmldom::Type_value, i));
                 }
                 else
                 {
-                    poKmlData = poKmlFactory->CreateData();
-                    poKmlData->set_name(name);
-                    poKmlData->set_value(poOgrFeat->GetFieldAsString(i));
+                    poKmlData = kmldom::Data::Make();
+                    poKmlData->Consume(fName);
+                    kmldom::ValuePtr fValue = kmldom::Value::Make();
+                    fValue->Consume(kmldom::Field::Create(
+                        kmldom::Type_value, i));
+                    poKmlData->Consume(fValue);
                 }
-
+                
                 break;
         }
 
         if (poKmlSimpleData)
         {
-            poKmlSchemaData->add_simpledata(poKmlSimpleData);
+            poKmlSchemaData->Consume(poKmlSimpleData);
         }
         else if (poKmlData)
         {
             if (!poKmlExtendedData)
-                poKmlExtendedData = poKmlFactory->CreateExtendedData();
+                poKmlExtendedData = kmldom::ExtendedData::Make();
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wnull-dereference"
 #endif
-            poKmlExtendedData->add_data(poKmlData);
+            poKmlExtendedData->Consume(poKmlData);
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
@@ -827,14 +938,14 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
     }
 
     // Do not add it to the placemark unless there is data.
-    if (bUseSimpleField && poKmlSchemaData->get_simpledata_array_size() > 0)
+    if (bUseSimpleField && poKmlSchemaData->get_SimpleData_array_size() > 0)
     {
-        poKmlExtendedData = poKmlFactory->CreateExtendedData();
-        poKmlExtendedData->add_schemadata(poKmlSchemaData);
+        poKmlExtendedData = kmldom::ExtendedData::Make();
+        poKmlExtendedData->Consume(poKmlSchemaData);
     }
     if (poKmlExtendedData)
     {
-        poKmlFeature->set_extendeddata(poKmlExtendedData);
+        poKmlFeature->Consume(poKmlExtendedData);
     }
 }
 
@@ -842,23 +953,23 @@ void field2kml(OGRFeature *poOgrFeat, OGRLIBKMLLayer *poOgrLayer,
  Recursive function to read altitude mode from the geometry.
 ******************************************************************************/
 
-static bool kml2altitudemode_rec(GeometryPtr poKmlGeometry, int *pnAltitudeMode,
+static bool kml2altitudemode_rec(elementPtr poKmlGeometry, elementPtr pnAltitudeMode,
                                  int *pbIsGX)
 {
     switch (poKmlGeometry->Type())
     {
         case kmldom::Type_Point:
         {
-            PointPtr poKmlPoint = AsPoint(poKmlGeometry);
+            PointPtr poKmlPoint = std::static_pointer_cast<kmldom::Point>(poKmlGeometry);
 
-            if (poKmlPoint->has_altitudemode())
+            if (poKmlPoint->has_AltitudeMode())
             {
-                *pnAltitudeMode = poKmlPoint->get_altitudemode();
+                pnAltitudeMode = poKmlPoint->get_AltitudeMode();
                 return true;
             }
-            else if (poKmlPoint->has_gx_altitudemode())
+            else if (poKmlPoint->has_GxAltitudeMode())
             {
-                *pnAltitudeMode = poKmlPoint->get_gx_altitudemode();
+                pnAltitudeMode = poKmlPoint->get_GxAltitudeMode();
                 *pbIsGX = true;
                 return true;
             }
@@ -867,16 +978,16 @@ static bool kml2altitudemode_rec(GeometryPtr poKmlGeometry, int *pnAltitudeMode,
         }
         case kmldom::Type_LineString:
         {
-            LineStringPtr poKmlLineString = AsLineString(poKmlGeometry);
+            LineStringPtr poKmlLineString = std::static_pointer_cast<kmldom::LineString>(poKmlGeometry);
 
-            if (poKmlLineString->has_altitudemode())
+            if (poKmlLineString->has_AltitudeMode())
             {
-                *pnAltitudeMode = poKmlLineString->get_altitudemode();
+                pnAltitudeMode = poKmlLineString->get_AltitudeMode();
                 return true;
             }
-            else if (poKmlLineString->has_gx_altitudemode())
+            else if (poKmlLineString->has_GxAltitudeMode())
             {
-                *pnAltitudeMode = poKmlLineString->get_gx_altitudemode();
+                pnAltitudeMode = poKmlLineString->get_GxAltitudeMode();
                 *pbIsGX = true;
                 return true;
             }
@@ -888,16 +999,16 @@ static bool kml2altitudemode_rec(GeometryPtr poKmlGeometry, int *pnAltitudeMode,
         }
         case kmldom::Type_Polygon:
         {
-            PolygonPtr poKmlPolygon = AsPolygon(poKmlGeometry);
+            PolygonPtr poKmlPolygon = std::static_pointer_cast<kmldom::Polygon>(poKmlGeometry);
 
-            if (poKmlPolygon->has_altitudemode())
+            if (poKmlPolygon->has_AltitudeMode())
             {
-                *pnAltitudeMode = poKmlPolygon->get_altitudemode();
+                pnAltitudeMode = poKmlPolygon->get_AltitudeMode();
                 return true;
             }
-            else if (poKmlPolygon->has_gx_altitudemode())
+            else if (poKmlPolygon->has_GxAltitudeMode())
             {
-                *pnAltitudeMode = poKmlPolygon->get_gx_altitudemode();
+                pnAltitudeMode = poKmlPolygon->get_GxAltitudeMode();
                 *pbIsGX = true;
                 return true;
             }
@@ -907,13 +1018,13 @@ static bool kml2altitudemode_rec(GeometryPtr poKmlGeometry, int *pnAltitudeMode,
         case kmldom::Type_MultiGeometry:
         {
             MultiGeometryPtr poKmlMultiGeometry =
-                AsMultiGeometry(poKmlGeometry);
+                std::static_pointer_cast<kmldom::MultiGeometry>(poKmlGeometry);
 
-            const size_t nGeom = poKmlMultiGeometry->get_geometry_array_size();
+            const size_t nGeom = poKmlMultiGeometry->get_Geometry_array_size();
             for (size_t i = 0; i < nGeom; i++)
             {
                 if (kml2altitudemode_rec(
-                        poKmlMultiGeometry->get_geometry_array_at(i),
+                        poKmlMultiGeometry->get_Geometry_array_at(i),
                         pnAltitudeMode, pbIsGX))
                     return true;
             }
@@ -933,17 +1044,17 @@ static bool kml2altitudemode_rec(GeometryPtr poKmlGeometry, int *pnAltitudeMode,
  Recursive function to read extrude from the geometry.
 ******************************************************************************/
 
-static bool kml2extrude_rec(GeometryPtr poKmlGeometry, bool *pbExtrude)
+static bool kml2extrude_rec(elementPtr poKmlGeometry, ExtrudePtr pbExtrude)
 {
     switch (poKmlGeometry->Type())
     {
         case kmldom::Type_Point:
         {
-            PointPtr poKmlPoint = AsPoint(poKmlGeometry);
+            PointPtr poKmlPoint = std::static_pointer_cast <kmldom::Point>(poKmlGeometry);
 
-            if (poKmlPoint->has_extrude())
+            if (poKmlPoint->has_Extrude())
             {
-                *pbExtrude = poKmlPoint->get_extrude();
+                pbExtrude = poKmlPoint->get_Extrude();
                 return true;
             }
 
@@ -951,11 +1062,11 @@ static bool kml2extrude_rec(GeometryPtr poKmlGeometry, bool *pbExtrude)
         }
         case kmldom::Type_LineString:
         {
-            LineStringPtr poKmlLineString = AsLineString(poKmlGeometry);
+            LineStringPtr poKmlLineString = std::static_pointer_cast<kmldom::LineString>(poKmlGeometry);
 
-            if (poKmlLineString->has_extrude())
+            if (poKmlLineString->has_Extrude())
             {
-                *pbExtrude = poKmlLineString->get_extrude();
+                pbExtrude = poKmlLineString->get_Extrude();
                 return true;
             }
 
@@ -967,11 +1078,11 @@ static bool kml2extrude_rec(GeometryPtr poKmlGeometry, bool *pbExtrude)
         }
         case kmldom::Type_Polygon:
         {
-            PolygonPtr poKmlPolygon = AsPolygon(poKmlGeometry);
+            PolygonPtr poKmlPolygon = std::static_pointer_cast<kmldom::Polygon>(poKmlGeometry);
 
-            if (poKmlPolygon->has_extrude())
+            if (poKmlPolygon->has_Extrude())
             {
-                *pbExtrude = poKmlPolygon->get_extrude();
+                pbExtrude = poKmlPolygon->get_Extrude();
                 return true;
             }
 
@@ -980,13 +1091,13 @@ static bool kml2extrude_rec(GeometryPtr poKmlGeometry, bool *pbExtrude)
         case kmldom::Type_MultiGeometry:
         {
             MultiGeometryPtr poKmlMultiGeometry =
-                AsMultiGeometry(poKmlGeometry);
+                std::static_pointer_cast<kmldom::MultiGeometry>(poKmlGeometry);
 
-            const size_t nGeom = poKmlMultiGeometry->get_geometry_array_size();
+            const size_t nGeom = poKmlMultiGeometry->get_Geometry_array_size();
             for (size_t i = 0; i < nGeom; i++)
             {
                 if (kml2extrude_rec(
-                        poKmlMultiGeometry->get_geometry_array_at(i),
+                        poKmlMultiGeometry->get_Geometry_array_at(i),
                         pbExtrude))
                     return true;
             }
@@ -1006,7 +1117,7 @@ static bool kml2extrude_rec(GeometryPtr poKmlGeometry, bool *pbExtrude)
  Recursive function to read tessellate from the geometry.
 ******************************************************************************/
 
-static bool kml2tessellate_rec(GeometryPtr poKmlGeometry, int *pnTessellate)
+static bool kml2tessellate_rec(elementPtr poKmlGeometry, TessellatePtr pnTessellate)
 {
     switch (poKmlGeometry->Type())
     {
@@ -1016,11 +1127,11 @@ static bool kml2tessellate_rec(GeometryPtr poKmlGeometry, int *pnTessellate)
         }
         case kmldom::Type_LineString:
         {
-            LineStringPtr poKmlLineString = AsLineString(poKmlGeometry);
+            LineStringPtr poKmlLineString = std::static_pointer_cast<kmldom::LineString>(poKmlGeometry);
 
-            if (poKmlLineString->has_tessellate())
+            if (poKmlLineString->has_Tessellate())
             {
-                *pnTessellate = poKmlLineString->get_tessellate();
+                pnTessellate = poKmlLineString->get_Tessellate();
                 return true;
             }
 
@@ -1032,11 +1143,11 @@ static bool kml2tessellate_rec(GeometryPtr poKmlGeometry, int *pnTessellate)
         }
         case kmldom::Type_Polygon:
         {
-            PolygonPtr poKmlPolygon = AsPolygon(poKmlGeometry);
+            PolygonPtr poKmlPolygon = std::static_pointer_cast<kmldom::Polygon>(poKmlGeometry);
 
-            if (poKmlPolygon->has_tessellate())
+            if (poKmlPolygon->has_Tessellate())
             {
-                *pnTessellate = poKmlPolygon->get_tessellate();
+                pnTessellate = poKmlPolygon->get_Tessellate();
                 return true;
             }
 
@@ -1045,13 +1156,13 @@ static bool kml2tessellate_rec(GeometryPtr poKmlGeometry, int *pnTessellate)
         case kmldom::Type_MultiGeometry:
         {
             MultiGeometryPtr poKmlMultiGeometry =
-                AsMultiGeometry(poKmlGeometry);
+                std::static_pointer_cast<kmldom::MultiGeometry>(poKmlGeometry);
 
-            const size_t nGeom = poKmlMultiGeometry->get_geometry_array_size();
+            const size_t nGeom = poKmlMultiGeometry->get_Geometry_array_size();
             for (size_t i = 0; i < nGeom; i++)
             {
                 if (kml2tessellate_rec(
-                        poKmlMultiGeometry->get_geometry_array_at(i),
+                        poKmlMultiGeometry->get_Geometry_array_at(i),
                         pnTessellate))
                     return true;
             }
@@ -1076,15 +1187,15 @@ static void ogrkmlSetAltitudeMode(OGRFeature *poOgrFeat, int iField,
     {
         switch (nAltitudeMode)
         {
-            case kmldom::ALTITUDEMODE_CLAMPTOGROUND:
+            case kmldom::kmlALTITUDEMODE_CLAMPTOGROUND:
                 poOgrFeat->SetField(iField, "clampToGround");
                 break;
 
-            case kmldom::ALTITUDEMODE_RELATIVETOGROUND:
+            case kmldom::kmlALTITUDEMODE_RELATIVETOGROUND:
                 poOgrFeat->SetField(iField, "relativeToGround");
                 break;
 
-            case kmldom::ALTITUDEMODE_ABSOLUTE:
+            case kmldom::kmlALTITUDEMODE_ABSOLUTE:
                 poOgrFeat->SetField(iField, "absolute");
                 break;
         }
@@ -1093,11 +1204,11 @@ static void ogrkmlSetAltitudeMode(OGRFeature *poOgrFeat, int iField,
     {
         switch (nAltitudeMode)
         {
-            case kmldom::GX_ALTITUDEMODE_RELATIVETOSEAFLOOR:
+            case kmldom::gxALTITUDEMODE_RELATIVETOSEAFLOOR:
                 poOgrFeat->SetField(iField, "relativeToSeaFloor");
                 break;
 
-            case kmldom::GX_ALTITUDEMODE_CLAMPTOSEAFLOOR:
+            case kmldom::gxALTITUDEMODE_CLAMPTOSEAFLOOR:
                 poOgrFeat->SetField(iField, "clampToSeaFloor");
                 break;
         }
@@ -1150,12 +1261,12 @@ static void kmldatetime2ogr(OGRFeature *poOgrFeat, const char *pszOGRField,
  function to read kml into ogr fields
 ******************************************************************************/
 
-void kml2field(OGRFeature *poOgrFeat, FeaturePtr poKmlFeature,
+void kml2field(OGRFeature *poOgrFeat, featurePtr poKmlFeature,
                const fieldconfig &oFC,
                const std::map<std::string, int> &mapSimpleFieldNameToOgrFieldIx)
 {
     /***** id *****/
-
+    
     if (poKmlFeature->has_id())
     {
         const std::string oKmlId = poKmlFeature->get_id();
@@ -1166,9 +1277,9 @@ void kml2field(OGRFeature *poOgrFeat, FeaturePtr poKmlFeature,
     }
     /***** name *****/
 
-    if (poKmlFeature->has_name())
+    if (poKmlFeature->has_Name())
     {
-        const std::string oKmlName = poKmlFeature->get_name();
+        const std::string oKmlName = poKmlFeature->get_Name()->get_value();
         int iField = poOgrFeat->GetFieldIndex(oFC.namefield);
 
         if (iField > -1)
@@ -1177,161 +1288,222 @@ void kml2field(OGRFeature *poOgrFeat, FeaturePtr poKmlFeature,
 
     /***** description *****/
 
-    if (poKmlFeature->has_description())
+    if (poKmlFeature->has_Description())
     {
-        const std::string oKmlDesc = poKmlFeature->get_description();
+        const std::string oKmlDesc = poKmlFeature->get_Description()->get_value();
         int iField = poOgrFeat->GetFieldIndex(oFC.descfield);
 
         if (iField > -1)
             poOgrFeat->SetField(iField, oKmlDesc.c_str());
     }
 
-    if (poKmlFeature->has_timeprimitive())
+    if (poKmlFeature->has_TimeSpan())
     {
-        TimePrimitivePtr poKmlTimePrimitive = poKmlFeature->get_timeprimitive();
-
         /***** timestamp *****/
 
-        if (poKmlTimePrimitive->IsA(kmldom::Type_TimeStamp))
+        if (poKmlFeature->has_TimeStamp())
         {
-            // Probably a libkml bug: AsTimeStamp should really return not NULL
-            // on a gx:TimeStamp.
-            TimeStampPtr poKmlTimeStamp = AsTimeStamp(poKmlTimePrimitive);
-            if (!poKmlTimeStamp)
-                poKmlTimeStamp = AsGxTimeStamp(poKmlTimePrimitive);
-
-            if (poKmlTimeStamp && poKmlTimeStamp->has_when())
+            TimeStampPtr poKmlTimeStamp = poKmlFeature->get_TimeStamp();
+         
+            if (poKmlTimeStamp->has_When())
             {
-                const std::string oKmlWhen = poKmlTimeStamp->get_when();
+                const std::string oKmlWhen = poKmlTimeStamp->get_When()->get_value();
+                kmldatetime2ogr(poOgrFeat, oFC.tsfield, oKmlWhen);
+            }
+        }
+        else if (poKmlFeature->has_GxTimeStamp())
+        {
+            GxTimeStampPtr poKmlTimeStamp = poKmlFeature->get_GxTimeStamp();
+
+            if (poKmlTimeStamp->has_When())
+            {
+                const std::string oKmlWhen = poKmlTimeStamp->get_When()->get_value();
                 kmldatetime2ogr(poOgrFeat, oFC.tsfield, oKmlWhen);
             }
         }
 
         /***** timespan *****/
 
-        if (poKmlTimePrimitive->IsA(kmldom::Type_TimeSpan))
+        if (poKmlFeature->has_TimeSpan())
         {
-            // Probably a libkml bug: AsTimeSpan should really return not NULL
-            // on a gx:TimeSpan.
-            TimeSpanPtr poKmlTimeSpan = AsTimeSpan(poKmlTimePrimitive);
-            if (!poKmlTimeSpan)
-                poKmlTimeSpan = AsGxTimeSpan(poKmlTimePrimitive);
+            TimeSpanPtr poKmlTimeSpan = poKmlFeature->get_TimeSpan();
 
             /***** begin *****/
 
-            if (poKmlTimeSpan && poKmlTimeSpan->has_begin())
+            if (poKmlTimeSpan && poKmlTimeSpan->has_Begin())
             {
-                const std::string oKmlWhen = poKmlTimeSpan->get_begin();
+                const std::string oKmlWhen = poKmlTimeSpan->get_Begin()->get_value();
                 kmldatetime2ogr(poOgrFeat, oFC.beginfield, oKmlWhen);
             }
 
             /***** end *****/
 
-            if (poKmlTimeSpan && poKmlTimeSpan->has_end())
+            if (poKmlTimeSpan && poKmlTimeSpan->has_End())
             {
-                const std::string oKmlWhen = poKmlTimeSpan->get_end();
+                const std::string oKmlWhen = poKmlTimeSpan->get_End()->get_value();
+                kmldatetime2ogr(poOgrFeat, oFC.endfield, oKmlWhen);
+            }
+        }
+
+        if (poKmlFeature->has_GxTimeSpan())
+        {
+            TimeSpanPtr poKmlTimeSpan = poKmlFeature->get_GxTimeSpan();
+
+            /***** begin *****/
+
+            if (poKmlTimeSpan && poKmlTimeSpan->has_Begin())
+            {
+                const std::string oKmlWhen =
+                    poKmlTimeSpan->get_Begin()->get_value();
+                kmldatetime2ogr(poOgrFeat, oFC.beginfield, oKmlWhen);
+            }
+
+            /***** end *****/
+
+            if (poKmlTimeSpan && poKmlTimeSpan->has_End())
+            {
+                const std::string oKmlWhen = poKmlTimeSpan->get_End()->get_value();
                 kmldatetime2ogr(poOgrFeat, oFC.endfield, oKmlWhen);
             }
         }
     }
 
     /***** placemark *****/
-    PlacemarkPtr poKmlPlacemark = AsPlacemark(poKmlFeature);
-    GroundOverlayPtr poKmlGroundOverlay = AsGroundOverlay(poKmlFeature);
-    if (poKmlPlacemark && poKmlPlacemark->has_geometry())
+    PlacemarkPtr poKmlPlacemark = nullptr;
+
+    if (poKmlFeature->Type() == kmldom::Type_Placemark)
     {
-        GeometryPtr poKmlGeometry = poKmlPlacemark->get_geometry();
+        poKmlPlacemark =
+            std::static_pointer_cast<kmldom::Placemark>(poKmlFeature);
+    }
 
-        /***** altitudeMode *****/
-        int bIsGX = false;
-        int nAltitudeMode = -1;
+    if (poKmlPlacemark)
+    {
+        elementPtr poKmlGeometry = nullptr;
 
-        int iField = poOgrFeat->GetFieldIndex(oFC.altitudeModefield);
-
-        if (iField > -1)
+        if (poKmlPlacemark->has_LinearRing())
         {
-            if (kml2altitudemode_rec(poKmlGeometry, &nAltitudeMode, &bIsGX))
-            {
-                ogrkmlSetAltitudeMode(poOgrFeat, iField, nAltitudeMode,
-                                      CPL_TO_BOOL(bIsGX));
-            }
+            poKmlGeometry = poKmlPlacemark->get_LinearRing();
+        }
+        else if (poKmlPlacemark->has_LineString())
+        {
+            poKmlGeometry = poKmlPlacemark->get_LineString();
+        }
+        else if (poKmlPlacemark->has_MultiGeometry())
+        {
+            poKmlGeometry = poKmlPlacemark->get_MultiGeometry();
+        }
+        else if (poKmlPlacemark->has_Point())
+        {
+            poKmlGeometry = poKmlPlacemark->get_Point();
+        }
+        else if (poKmlPlacemark->has_Polygon())
+        {
+            poKmlGeometry = poKmlPlacemark->get_Polygon();
         }
 
-        /***** tessellate *****/
-        int nTessellate = -1;
-
-        kml2tessellate_rec(poKmlGeometry, &nTessellate);
-
-        iField = poOgrFeat->GetFieldIndex(oFC.tessellatefield);
-        if (iField > -1)
-            poOgrFeat->SetField(iField, nTessellate);
-
-        /***** extrude *****/
-
-        bool bExtrude = false;
-
-        kml2extrude_rec(poKmlGeometry, &bExtrude);
-
-        iField = poOgrFeat->GetFieldIndex(oFC.extrudefield);
-        if (iField > -1)
-            poOgrFeat->SetField(iField, bExtrude ? 1 : 0);
-
-        /***** special case for gx:Track ******/
-        /* we set the first timestamp as begin and the last one as end */
-        if (poKmlGeometry->Type() == kmldom::Type_GxTrack &&
-            !poKmlFeature->has_timeprimitive())
+        if (poKmlGeometry != nullptr)
         {
-            GxTrackPtr poKmlGxTrack = AsGxTrack(poKmlGeometry);
-            if (poKmlGxTrack)
+            /***** altitudeMode *****/
+            int bIsGX = false;
+            int nAltitudeMode = -1;
+
+            int iField = poOgrFeat->GetFieldIndex(oFC.altitudeModefield);
+
+            if (iField > -1)
             {
-                const size_t nCoords = poKmlGxTrack->get_when_array_size();
-                if (nCoords > 0)
+                kmldom::AltitudeModePtr altMode = kmldom::AltitudeMode::Make();
+                altMode->Consume(altMode->CreateEnumField(iField));
+
+                if (kml2altitudemode_rec(poKmlGeometry, altMode, &bIsGX))
                 {
-                    kmldatetime2ogr(poOgrFeat, oFC.beginfield,
-                                    poKmlGxTrack->get_when_array_at(0).c_str());
-                    kmldatetime2ogr(
-                        poOgrFeat, oFC.endfield,
-                        poKmlGxTrack->get_when_array_at(nCoords - 1).c_str());
+                    ogrkmlSetAltitudeMode(poOgrFeat, iField, nAltitudeMode,
+                                          CPL_TO_BOOL(bIsGX));
                 }
             }
-        }
 
-        /***** special case for gx:MultiTrack ******/
-        /* we set the first timestamp as begin and the last one as end */
-        else if (poKmlGeometry->Type() == kmldom::Type_GxMultiTrack &&
-                 !poKmlFeature->has_timeprimitive())
-        {
-            GxMultiTrackPtr poKmlGxMultiTrack = AsGxMultiTrack(poKmlGeometry);
-            if (poKmlGxMultiTrack)
+            /***** tessellate *****/
+            int nTessellate = -1;
+
+            kmldom::TessellatePtr poKmlTessellate = kmldom::Tessellate::Make();
+
+            kml2tessellate_rec(poKmlGeometry, poKmlTessellate);
+
+            iField = poOgrFeat->GetFieldIndex(oFC.tessellatefield);
+            if (iField > -1)
+                poOgrFeat->SetField(iField, nTessellate);
+
+            /***** extrude *****/
+
+            bool bExtrude = false;
+
+            kmldom::ExtrudePtr poKmlExtrude = kmldom::Extrude::Make();
+
+            kml2extrude_rec(poKmlGeometry, poKmlExtrude);
+
+            iField = poOgrFeat->GetFieldIndex(oFC.extrudefield);
+            if (iField > -1)
+                poOgrFeat->SetField(iField, bExtrude ? 1 : 0);
+
+            /***** special case for gx:Track ******/
+            /* we set the first timestamp as begin and the last one as end */
+            if (poKmlGeometry->Type() == kmldom::Type_GxTrack &&
+                !poKmlFeature->has_TimeSpan() && !poKmlFeature->has_TimeStamp())
             {
-                const size_t nGeom =
-                    poKmlGxMultiTrack->get_gx_track_array_size();
-                if (nGeom >= 1)
+                GxTrackPtr poKmlGxTrack = std::static_pointer_cast<kmldom::GxTrack>(poKmlGeometry);
+                if (poKmlGxTrack)
                 {
+                    const size_t nCoords = poKmlGxTrack->get_When_array_size();
+                    if (nCoords > 0)
                     {
-                        GxTrackPtr poKmlGxTrack =
-                            poKmlGxMultiTrack->get_gx_track_array_at(0);
-                        const size_t nCoords =
-                            poKmlGxTrack->get_when_array_size();
-                        if (nCoords > 0)
-                        {
-                            kmldatetime2ogr(
-                                poOgrFeat, oFC.beginfield,
-                                poKmlGxTrack->get_when_array_at(0).c_str());
-                        }
+                        kmldatetime2ogr(poOgrFeat, oFC.beginfield,
+                                        poKmlGxTrack->get_When_array_at(0)->get_value());
+                        kmldatetime2ogr(
+                            poOgrFeat, oFC.endfield,
+                            poKmlGxTrack->get_When_array_at(nCoords - 1)->get_value());
                     }
+                }
+            }
 
+            /***** special case for gx:MultiTrack ******/
+            /* we set the first timestamp as begin and the last one as end */
+            else if (poKmlGeometry->Type() == kmldom::Type_GxMultiTrack &&
+                     !poKmlFeature->has_TimeSpan() && !poKmlFeature->has_TimeStamp())
+            {
+                GxMultiTrackPtr poKmlGxMultiTrack =
+                    std::static_pointer_cast<kmldom::GxMultiTrack>(poKmlGeometry);
+                if (poKmlGxMultiTrack)
+                {
+                    const size_t nGeom =
+                        poKmlGxMultiTrack->get_GxTrack_array_size();
+                    if (nGeom >= 1)
                     {
-                        GxTrackPtr poKmlGxTrack =
-                            poKmlGxMultiTrack->get_gx_track_array_at(nGeom - 1);
-                        const size_t nCoords =
-                            poKmlGxTrack->get_when_array_size();
-                        if (nCoords > 0)
                         {
-                            kmldatetime2ogr(
-                                poOgrFeat, oFC.endfield,
-                                poKmlGxTrack->get_when_array_at(nCoords - 1)
-                                    .c_str());
+                            GxTrackPtr poKmlGxTrack =
+                                poKmlGxMultiTrack->get_GxTrack_array_at(0);
+                            const size_t nCoords =
+                                poKmlGxTrack->get_When_array_size();
+                            if (nCoords > 0)
+                            {
+                                kmldatetime2ogr(
+                                    poOgrFeat, oFC.beginfield,
+                                    poKmlGxTrack->get_When_array_at(0)->get_value());
+                            }
+                        }
+
+                        {
+                            GxTrackPtr poKmlGxTrack =
+                                poKmlGxMultiTrack->get_GxTrack_array_at(nGeom -
+                                                                         1);
+                            const size_t nCoords =
+                                poKmlGxTrack->get_When_array_size();
+                            if (nCoords > 0)
+                            {
+                                kmldatetime2ogr(
+                                    poOgrFeat, oFC.endfield,
+                                    poKmlGxTrack->get_When_array_at(nCoords - 1)
+                                        ->get_value());
+                            }
                         }
                     }
                 }
@@ -1341,61 +1513,64 @@ void kml2field(OGRFeature *poOgrFeat, FeaturePtr poKmlFeature,
 
     /***** camera *****/
 
-    else if (poKmlPlacemark && poKmlPlacemark->has_abstractview() &&
-             poKmlPlacemark->get_abstractview()->IsA(kmldom::Type_Camera))
+    else if (poKmlPlacemark && poKmlPlacemark->has_Camera())
     {
-        const CameraPtr &camera = AsCamera(poKmlPlacemark->get_abstractview());
+        const CameraPtr camera = poKmlPlacemark->get_Camera();
 
-        if (camera->has_heading())
+        if (camera->has_Heading())
         {
             int iField = poOgrFeat->GetFieldIndex(oFC.headingfield);
             if (iField > -1)
-                poOgrFeat->SetField(iField, camera->get_heading());
+                poOgrFeat->SetField(iField, camera->get_Heading()->get_value());
         }
 
-        if (camera->has_tilt())
+        if (camera->has_Tilt())
         {
             int iField = poOgrFeat->GetFieldIndex(oFC.tiltfield);
             if (iField > -1)
-                poOgrFeat->SetField(iField, camera->get_tilt());
+                poOgrFeat->SetField(iField, camera->get_Tilt()->get_value());
         }
 
-        if (camera->has_roll())
+        if (camera->has_Roll())
         {
             int iField = poOgrFeat->GetFieldIndex(oFC.rollfield);
             if (iField > -1)
-                poOgrFeat->SetField(iField, camera->get_roll());
+                poOgrFeat->SetField(iField, camera->get_Roll()->get_value());
         }
 
         int iField = poOgrFeat->GetFieldIndex(oFC.altitudeModefield);
 
         if (iField > -1)
         {
-            if (camera->has_altitudemode())
+            if (camera->has_AltitudeMode())
             {
-                const int nAltitudeMode = camera->get_altitudemode();
+                const int nAltitudeMode =
+                    camera->get_AltitudeMode()->get_enumValue();
                 ogrkmlSetAltitudeMode(poOgrFeat, iField, nAltitudeMode, false);
             }
-            else if (camera->has_gx_altitudemode())
+            else if (camera->has_GxAltitudeMode())
             {
-                const int nAltitudeMode = camera->get_gx_altitudemode();
+                const int nAltitudeMode = camera->get_GxAltitudeMode()->get_enumValue();
                 ogrkmlSetAltitudeMode(poOgrFeat, iField, nAltitudeMode, true);
             }
         }
     }
     /***** ground overlay *****/
-    else if (poKmlGroundOverlay)
+    else if (poKmlFeature->Type() == kmldom::Type_GroundOverlay)
     {
+        GroundOverlayPtr poKmlGroundOverlay =
+            std::static_pointer_cast<kmldom::GroundOverlay>(poKmlFeature);
+
         /***** icon *****/
         int iField = poOgrFeat->GetFieldIndex(oFC.iconfield);
         if (iField > -1)
         {
-            if (poKmlGroundOverlay->has_icon())
+            if (poKmlGroundOverlay->has_Icon())
             {
-                IconPtr icon = poKmlGroundOverlay->get_icon();
-                if (icon->has_href())
+                IconPtr icon = poKmlGroundOverlay->get_Icon();
+                if (icon->has_Href())
                 {
-                    poOgrFeat->SetField(iField, icon->get_href().c_str());
+                    poOgrFeat->SetField(iField, icon->get_Href()->get_value());
                 }
             }
         }
@@ -1404,10 +1579,10 @@ void kml2field(OGRFeature *poOgrFeat, FeaturePtr poKmlFeature,
         iField = poOgrFeat->GetFieldIndex(oFC.drawOrderfield);
         if (iField > -1)
         {
-            if (poKmlGroundOverlay->has_draworder())
+            if (poKmlGroundOverlay->has_DrawOrder())
             {
                 poOgrFeat->SetField(iField,
-                                    poKmlGroundOverlay->get_draworder());
+                                    poKmlGroundOverlay->get_DrawOrder()->get_value());
             }
         }
 
@@ -1417,32 +1592,32 @@ void kml2field(OGRFeature *poOgrFeat, FeaturePtr poKmlFeature,
 
         if (iField > -1)
         {
-            if (poKmlGroundOverlay->has_altitudemode())
+            if (poKmlGroundOverlay->has_AltitudeMode())
             {
-                switch (poKmlGroundOverlay->get_altitudemode())
+                switch (poKmlGroundOverlay->get_AltitudeMode()->get_enumValue())
                 {
-                    case kmldom::ALTITUDEMODE_CLAMPTOGROUND:
+                    case kmldom::kmlALTITUDEMODE_CLAMPTOGROUND:
                         poOgrFeat->SetField(iField, "clampToGround");
                         break;
 
-                    case kmldom::ALTITUDEMODE_RELATIVETOGROUND:
+                    case kmldom::kmlALTITUDEMODE_RELATIVETOGROUND:
                         poOgrFeat->SetField(iField, "relativeToGround");
                         break;
 
-                    case kmldom::ALTITUDEMODE_ABSOLUTE:
+                    case kmldom::kmlALTITUDEMODE_ABSOLUTE:
                         poOgrFeat->SetField(iField, "absolute");
                         break;
                 }
             }
-            else if (poKmlGroundOverlay->has_gx_altitudemode())
+            else if (poKmlGroundOverlay->has_GxAltitudeMode())
             {
-                switch (poKmlGroundOverlay->get_gx_altitudemode())
+                switch (poKmlGroundOverlay->get_GxAltitudeMode()->get_enumValue())
                 {
-                    case kmldom::GX_ALTITUDEMODE_RELATIVETOSEAFLOOR:
+                    case kmldom::gxALTITUDEMODE_RELATIVETOSEAFLOOR:
                         poOgrFeat->SetField(iField, "relativeToSeaFloor");
                         break;
 
-                    case kmldom::GX_ALTITUDEMODE_CLAMPTOSEAFLOOR:
+                    case kmldom::gxALTITUDEMODE_CLAMPTOSEAFLOOR:
                         poOgrFeat->SetField(iField, "clampToSeaFloor");
                         break;
                 }
@@ -1451,8 +1626,9 @@ void kml2field(OGRFeature *poOgrFeat, FeaturePtr poKmlFeature,
     }
 
     /***** visibility *****/
-    const int nVisibility =
-        poKmlFeature->has_visibility() ? poKmlFeature->get_visibility() : -1;
+    const int nVisibility = poKmlFeature->has_Visibility()
+                                ? std::stoi(poKmlFeature->get_Visibility()->get_value())
+                                : -1;
 
     int iField = poOgrFeat->GetFieldIndex(oFC.visibilityfield);
 
@@ -1461,9 +1637,9 @@ void kml2field(OGRFeature *poOgrFeat, FeaturePtr poKmlFeature,
 
     /***** snippet *****/
 
-    if (poKmlFeature->has_snippet())
+    if (poKmlFeature->has_Snippet())
     {
-        CPLString oText = poKmlFeature->get_snippet()->get_text();
+        CPLString oText = poKmlFeature->get_Snippet()->get_value();
 
         iField = poOgrFeat->GetFieldIndex(oFC.snippetfield);
 
@@ -1472,32 +1648,31 @@ void kml2field(OGRFeature *poOgrFeat, FeaturePtr poKmlFeature,
     }
 
     /***** extended schema *****/
-    ExtendedDataPtr poKmlExtendedData = nullptr;
-
-    if (poKmlFeature->has_extendeddata())
+    
+    if (poKmlFeature->has_ExtendedData())
     {
-        poKmlExtendedData = poKmlFeature->get_extendeddata();
+        ExtendedDataPtr poKmlExtendedData = poKmlFeature->get_ExtendedData();
 
         /***** loop over the schemadata_arrays *****/
 
         const size_t nSchemaData =
-            poKmlExtendedData->get_schemadata_array_size();
+            poKmlExtendedData->get_SchemaData_array_size();
 
         for (size_t iSchemaData = 0; iSchemaData < nSchemaData; iSchemaData++)
         {
             SchemaDataPtr poKmlSchemaData =
-                poKmlExtendedData->get_schemadata_array_at(iSchemaData);
+                poKmlExtendedData->get_SchemaData_array_at(iSchemaData);
 
             /***** loop over the simpledata array *****/
 
             const size_t nSimpleData =
-                poKmlSchemaData->get_simpledata_array_size();
+                poKmlSchemaData->get_SimpleData_array_size();
 
             for (size_t iSimpleData = 0; iSimpleData < nSimpleData;
                  iSimpleData++)
             {
                 SimpleDataPtr poKmlSimpleData =
-                    poKmlSchemaData->get_simpledata_array_at(iSimpleData);
+                    poKmlSchemaData->get_SimpleData_array_at(iSimpleData);
 
                 /***** find the field index *****/
 
@@ -1505,7 +1680,7 @@ void kml2field(OGRFeature *poOgrFeat, FeaturePtr poKmlFeature,
 
                 if (poKmlSimpleData->has_name())
                 {
-                    const string oName = poKmlSimpleData->get_name();
+                    const std::string oName = poKmlSimpleData->get_name();
                     const auto oIter =
                         mapSimpleFieldNameToOgrFieldIx.find(oName);
                     if (oIter != mapSimpleFieldNameToOgrFieldIx.end())
@@ -1514,24 +1689,24 @@ void kml2field(OGRFeature *poOgrFeat, FeaturePtr poKmlFeature,
 
                 /***** if it has trxt set the field *****/
 
-                if (iField > -1 && poKmlSimpleData->has_text())
+                if (iField > -1 && poKmlSimpleData->has_value())
                 {
-                    CPLString oText = poKmlSimpleData->get_text();
+                    CPLString oText = poKmlSimpleData->get_value();
 
                     poOgrFeat->SetField(iField, TrimSpaces(oText));
                 }
             }
         }
 
-        if (nSchemaData == 0 && poKmlExtendedData->get_data_array_size() > 0)
+        if (nSchemaData == 0 && poKmlExtendedData->get_Data_array_size() > 0)
         {
             const bool bLaunderFieldNames = CPLTestBool(
                 CPLGetConfigOption("LIBKML_LAUNDER_FIELD_NAMES", "YES"));
             const size_t nDataArraySize =
-                poKmlExtendedData->get_data_array_size();
+                poKmlExtendedData->get_Data_array_size();
             for (size_t i = 0; i < nDataArraySize; i++)
             {
-                const DataPtr &data = poKmlExtendedData->get_data_array_at(i);
+                const DataPtr &data = poKmlExtendedData->get_Data_array_at(i);
                 if (data->has_name() && data->has_value())
                 {
                     CPLString osName = std::string(data->get_name());
@@ -1553,7 +1728,7 @@ void kml2field(OGRFeature *poOgrFeat, FeaturePtr poKmlFeature,
 ******************************************************************************/
 
 SimpleFieldPtr FieldDef2kml(const OGRFieldDefn *poOgrFieldDef,
-                            KmlFactory *poKmlFactory, bool bApproxOK,
+                            bool bApproxOK,
                             const fieldconfig &oFC)
 {
     const char *pszFieldName = poOgrFieldDef->GetNameRef();
@@ -1607,33 +1782,33 @@ SimpleFieldPtr FieldDef2kml(const OGRFieldDefn *poOgrFieldDef,
         return nullptr;
     }
 
-    SimpleFieldPtr poKmlSimpleField = poKmlFactory->CreateSimpleField();
-    poKmlSimpleField->set_name(pszFieldName);
+    SimpleFieldPtr poKmlSimpleField = kmldom::SimpleField::Make();
+    poKmlSimpleField->Consume(kmldom::Field::Create(kmldom::Type_name, pszFieldName));
 
     switch (poOgrFieldDef->GetType())
     {
         case OFTInteger:
         case OFTIntegerList:
-            poKmlSimpleField->set_type(
-                poOgrFieldDef->GetSubType() == OFSTBoolean ? "bool" : "int");
+            poKmlSimpleField->Consume(kmldom::Field::Create(kmldom::Type_atomGxType,
+                poOgrFieldDef->GetSubType() == OFSTBoolean ? "bool" : "int"));
             return poKmlSimpleField;
 
         case OFTReal:
         case OFTRealList:
-            poKmlSimpleField->set_type(
+            poKmlSimpleField->Consume(kmldom::Field::Create(kmldom::Type_atomGxType,
                 poOgrFieldDef->GetSubType() == OFSTFloat32 ? "float"
-                                                           : "double");
+                                                           : "double"));
             return poKmlSimpleField;
 
         case OFTString:
         case OFTStringList:
-            poKmlSimpleField->set_type("string");
+            poKmlSimpleField->Consume(kmldom::Field::Create(kmldom::Type_atomGxType, "string"));
             return poKmlSimpleField;
 
         case OFTInteger64:
             if (bApproxOK)
             {
-                poKmlSimpleField->set_type("string");
+                poKmlSimpleField->Consume(kmldom::Field::Create(kmldom::Type_atomGxType, "string"));
                 return poKmlSimpleField;
             }
             break;
@@ -1644,13 +1819,13 @@ SimpleFieldPtr FieldDef2kml(const OGRFieldDefn *poOgrFieldDef,
         case OFTDateTime:
             if (bApproxOK)
             {
-                poKmlSimpleField->set_type("string");
+                poKmlSimpleField->Consume(kmldom::Field::Create(kmldom::Type_atomGxType, "string"));
                 return poKmlSimpleField;
             }
             break;
 
         default:
-            poKmlSimpleField->set_type("string");
+            poKmlSimpleField->Consume(kmldom::Field::Create(kmldom::Type_atomGxType, "string"));
             return poKmlSimpleField;
     }
 
@@ -1665,19 +1840,19 @@ void kml2FeatureDef(SchemaPtr poKmlSchema, OGRFeatureDefn *poOgrFeatureDefn,
                     std::map<std::string, int> &mapSimpleFieldNameToOgrFieldIx,
                     std::set<std::string> &oSetSimpleFields)
 {
-    const size_t nSimpleFields = poKmlSchema->get_simplefield_array_size();
+    const size_t nSimpleFields = poKmlSchema->get_SimpleField_array_size();
 
     for (size_t iSimpleField = 0; iSimpleField < nSimpleFields; iSimpleField++)
     {
         SimpleFieldPtr poKmlSimpleField =
-            poKmlSchema->get_simplefield_array_at(iSimpleField);
+            poKmlSchema->get_SimpleField_array_at(iSimpleField);
 
         const char *pszType = "string";
-        string osType;
+        std::string osType;
 
-        if (poKmlSimpleField->has_type())
+        if (poKmlSimpleField->has_atomGxType())
         {
-            osType = poKmlSimpleField->get_type();
+            osType = poKmlSimpleField->get_atomGxType();
 
             pszType = osType.c_str();
         }
@@ -1832,30 +2007,30 @@ void get_fieldconfig(struct fieldconfig *oFC)
 int kmlAltitudeModeFromString(const char *pszAltitudeMode, int &isGX)
 {
     isGX = FALSE;
-    int iAltitudeMode = static_cast<int>(kmldom::ALTITUDEMODE_CLAMPTOGROUND);
+    int iAltitudeMode = static_cast<int>(kmldom::kmlALTITUDEMODE_CLAMPTOGROUND);
 
     if (EQUAL(pszAltitudeMode, "clampToGround"))
     {
-        iAltitudeMode = static_cast<int>(kmldom::ALTITUDEMODE_CLAMPTOGROUND);
+        iAltitudeMode = static_cast<int>(kmldom::kmlALTITUDEMODE_CLAMPTOGROUND);
     }
     else if (EQUAL(pszAltitudeMode, "relativeToGround"))
     {
-        iAltitudeMode = static_cast<int>(kmldom::ALTITUDEMODE_RELATIVETOGROUND);
+        iAltitudeMode = static_cast<int>(kmldom::kmlALTITUDEMODE_RELATIVETOGROUND);
     }
     else if (EQUAL(pszAltitudeMode, "absolute"))
     {
-        iAltitudeMode = static_cast<int>(kmldom::ALTITUDEMODE_ABSOLUTE);
+        iAltitudeMode = static_cast<int>(kmldom::kmlALTITUDEMODE_ABSOLUTE);
     }
     else if (EQUAL(pszAltitudeMode, "relativeToSeaFloor"))
     {
         iAltitudeMode =
-            static_cast<int>(kmldom::GX_ALTITUDEMODE_RELATIVETOSEAFLOOR);
+            static_cast<int>(kmldom::gxALTITUDEMODE_RELATIVETOSEAFLOOR);
         isGX = TRUE;
     }
     else if (EQUAL(pszAltitudeMode, "clampToSeaFloor"))
     {
         iAltitudeMode =
-            static_cast<int>(kmldom::GX_ALTITUDEMODE_CLAMPTOSEAFLOOR);
+            static_cast<int>(kmldom::gxALTITUDEMODE_CLAMPTOSEAFLOOR);
         isGX = TRUE;
     }
     else
